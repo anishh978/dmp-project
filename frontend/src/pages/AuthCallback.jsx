@@ -24,10 +24,10 @@ export default function AuthCallback() {
       try {
         const { data } = await api.post("/auth/session", { session_id: sessionId });
         setUser(data);
-        // Clean URL and navigate to dashboard
         window.history.replaceState(null, "", "/dashboard");
         navigate("/dashboard", { replace: true, state: { user: data } });
       } catch (e) {
+        console.error("session exchange failed", e);
         navigate("/login", { replace: true });
       }
     })();

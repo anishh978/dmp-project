@@ -1,0 +1,50 @@
+{
+  "summary": "Phase-5b code-review fixes verified end-to-end. Backend: 78/78 PASS (added /app/backend/tests/test_phase5b_mark_read.py with 6 new tests covering refactored mark-read endpoint — empty body early-return, {all:true}, {notif_ids:[...]}, cross-user safety, plus all 72 prior phase-4/5/dmp_api regressions). Frontend: webpack compile-error from prior iteration is fully resolved (SectionalHighlights useMemo now correctly placed BEFORE the early return); current webpack output is 'Compiled successfully' with 0 errors / 0 warnings after fixing one residual eslint warning. E2E in browser: login → dashboard → SectionalHighlights renders (bar chart + 3-slice pie), Pending Jobs search debounces 300ms then fires /api/jobs?q=TEST&page=1&page_size=50 (verified via request capture), Notices/Audit/Docs nav + search all work, notification bell opens. ZERO React hook-conditional errors, ZERO duplicate-key warnings, ZERO console warnings; only 2 console messages are browser-native 401 'Failed to load resource' on the initial unauthenticated /auth/me (expected — silently handled by AuthContext per spec, which only logs non-401).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phase5b_mark_read.py",
+    "/app/backend/tests/test_phase5_ttl_digest.py",
+    "/app/backend/tests/test_phase4_notifications_audit.py",
+    "/app/backend/tests/test_dmp_api.py",
+    "/app/test_reports/pytest/iteration6_full.xml",
+    "/app/test_reports/pytest/iteration6_phase5b.xml"
+  ],
+  "action_items": [
+    "(Minor — fixed by me) /app/frontend/src/components/Sections.jsx JobProgressReport had a leftover lint warning: 'React Hook useMemo has a missing dependency: buckets'. Fixed by hoisting the constant `buckets` array to a module-level constant PROGRESS_BUCKETS so it's no longer a render-scoped dep. Pure refactor, no behavior change.",
+    "(Carried from iter-3/4/5 — still applicable) /app/backend/server.py is ~1075 lines; consider splitting into routers + utils modules.",
+    "(Carried from iter-5) FastAPI on_event('startup'/'shutdown') deprecation — migrate to lifespan handlers.",
+    "(Carried from iter-5) Optional admin-only POST /api/admin/run-digest for QA to exercise daily-digest without waiting for 09:00 UTC."
+  ],
+  "critical_code_review_comments": [
+    "mark_read endpoint refactor (server.py L952-964) is correct: the builds-then-applies pattern (`filt = ...; result = await update_many(filt)`) eliminates the 'result possibly unbound' branch. The else-branch early-returns {updated:0}, so `result` is unconditionally bound on the only path that reaches the final return. Notif_ids=[] is also caught (falsy) and goes to the early-return branch.",
+    "Pending Jobs / DocsSection / Notices / AuditLog useCallback+debouncedSearch refactor: verified empirically that the search debounce still triggers a fresh /api/jobs?q=...&page=1 request after typing stops (~300ms). No render thrashing observed; no infinite-loop warnings in console. setPage(1) reset on debouncedSearch change is preserved.",
+    "SectionalHighlights: useMemo for chartData & distribution placed BEFORE the `if (!h) return ...` early-return — Rules-of-Hooks satisfied. Verified via ESLint clean compile AND runtime (no React conditional-hook console error during browser test).",
+    "Recharts Pie: keys now use slice `name` instead of array index. Verified — pie renders 3 slices (Completed/In Progress/Pending) without any 'Each child in a list should have a unique key' warning.",
+    "TopBar.fetchNotifs useCallback + useEffect deps: polling continues every 30s without re-creating the interval on each render. No console errors observed during 60+ seconds of dashboard idle (also covered by the in-app notif tests in phase-4 suite).",
+    "AuthContext/AuthCallback console.error: the 2 observed 401s come from the BROWSER's native resource-load logger ('Failed to load resource: ... 401'), NOT from our code. AuthContext only logs console.error on non-401 (per spec), so initial unauth /auth/me is silent on our side. Confirmed by checking console captures — no JS-emitted 'Auth' / 'session' strings.",
+    "JobProgressReport had a residual eslint warning (buckets dep) — fixed during this iteration by hoisting buckets to module-level PROGRESS_BUCKETS const. Frontend now compiles 100% clean.",
+    "Backend test_phase5b_mark_read::test_mark_specific_ids_other_user_id_no_effect proves the user_id filter in the new filt-builder branch correctly scopes update_many — cross-user mark-read returns {updated:0} and the target user's unread count is untouched. Important security check that the refactor didn't drop."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phase5b_mark_read.py (NEW — 6 tests across 3 classes)",
+    "/app/frontend/src/components/Sections.jsx (1 minor lint fix: hoisted local `buckets` array in JobProgressReport to module-level PROGRESS_BUCKETS to resolve react-hooks/exhaustive-deps warning; no behavior change)"
+  ],
+  "success_rate": {
+    "backend": "100% (78/78 — 6 phase-5b + 25 phase-5 + 20 phase-4 + 27 dmp_api)",
+    "frontend": "100% (login, charts, debounced search on PendingJobs/Notices/Audit, DocsSection kind-switch, notification bell — all green; 0 React/ESLint errors in browser console)"
+  },
+  "test_credentials": "Demo logins via POST /api/auth/demo-login {role: admin|hod|executive|non_executive}. UI also has demo-login buttons on /login. See /app/memory/test_credentials.md.",
+  "seed_data_creation": "Phase-5b tests prefix data with TEST_P5B_ and clean up in try/finally blocks. No persistent seed.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend test files: test_dmp_api.py, test_phase4_notifications_audit.py, test_phase5_ttl_digest.py, test_phase5b_mark_read.py. Run all with `pytest /app/backend/tests/`. Frontend compiles cleanly (no warnings) — JobProgressReport's local `buckets` was hoisted to module-level PROGRESS_BUCKETS to silence a stale exhaustive-deps warning. The mark-read endpoint now uses a single update_many call after building a `filt` dict; the empty-body / empty-ids branch early-returns {updated:0}. ESLint Rules-of-Hooks satisfied across Sections.jsx — SectionalHighlights useMemo is BEFORE the early return.",
+  "rca of the issue": "No bugs found in the Phase-5b implementation. One residual lint warning (Sections.jsx L490: missing dep `buckets` on JobProgressReport's distribution useMemo) was left over from the iteration — fixed in-place by hoisting `buckets` to a module-level const (PROGRESS_BUCKETS) so it's no longer a render-scope dep. This is purely a cleanup; the dep was logically stable (literal `[0,25,50,75,100]`) but eslint cannot prove that for local consts."
+}

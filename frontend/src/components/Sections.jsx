@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useCallback, useMemo } from "react";
 import { api, fileToBase64, downloadBase64, ROLES } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
@@ -103,14 +103,21 @@ const StatCard = ({ label, value, icon: Icon, accent = "blue", trend }) => (
 // ============== SECTIONAL HIGHLIGHTS ==============
 export function SectionalHighlights() {
   const [h, setH] = useState(null);
-  useEffect(() => { api.get("/highlights").then(({ data }) => setH(data)); }, []);
-  if (!h) return <div className="text-slate-500">Loading…</div>;
+  useEffect(() => {
+    let mounted = true;
+    api.get("/highlights")
+      .then(({ data }) => { if (mounted) setH(data); })
+      .catch((e) => console.error("highlights fetch failed", e));
+    return () => { mounted = false; };
+  }, []);
 
-  const data = [
-    { name: "Pending", value: h.pending, fill: "#f59e0b" },
-    { name: "In Progress", value: h.in_progress, fill: "#3b82f6" },
-    { name: "Completed", value: h.completed, fill: "#10b981" },
-  ];
+  const data = useMemo(() => ([
+    { name: "Pending", value: h?.pending ?? 0, fill: "#f59e0b" },
+    { name: "In Progress", value: h?.in_progress ?? 0, fill: "#3b82f6" },
+    { name: "Completed", value: h?.completed ?? 0, fill: "#10b981" },
+  ]), [h]);
+
+  if (!h) return <div className="text-slate-500">Loading…</div>;
 
   return (
     <div className="space-y-6 fade-up">
@@ -145,7 +152,7 @@ export function SectionalHighlights() {
           <ResponsiveContainer width="100%" height={260}>
             <PieChart>
               <Pie data={data} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={60} outerRadius={95} paddingAngle={3}>
-                {data.map((d, i) => <Cell key={i} fill={d.fill} />)}
+                {data.map((d) => <Cell key={d.name} fill={d.fill} />)}
               </Pie>
               <Legend />
               <Tooltip contentStyle={{ background: "#0f172a", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 8 }} />
@@ -164,32 +171,40 @@ export function PendingJobs() {
   const [users, setUsers] = useState([]);
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const pageSize = 50;
   const canAssign = ["admin", "hod"].includes(user?.role);
   const [form, setForm] = useState({ title: "", description: "", assigned_to: "", priority: "medium", due_date: "" });
 
-  const load = async (opts = {}) => {
-    const q = opts.q ?? search;
-    const p = opts.page ?? page;
-    const [j, u] = await Promise.all([
-      api.get("/jobs", { params: { q: q || undefined, page: p, page_size: pageSize } }),
-      api.get("/users"),
-    ]);
-    setJobs(j.data.items || []);
-    setTotal(j.data.total || 0);
-    setUsers(u.data);
-  };
-  useEffect(() => { load({ page: 1 }); /* eslint-disable-next-line */ }, []);
-  // Debounce search
+  // Debounce search input
   useEffect(() => {
-    const t = setTimeout(() => { setPage(1); load({ q: search, page: 1 }); }, 300);
+    const t = setTimeout(() => setDebouncedSearch(search), 300);
     return () => clearTimeout(t);
-    // eslint-disable-next-line
   }, [search]);
 
-  const goPage = (p) => { setPage(p); load({ page: p }); };
+  // Reset to page 1 whenever the (debounced) search changes
+  useEffect(() => { setPage(1); }, [debouncedSearch]);
+
+  // Single fetcher reacts to any of: page change, debounced search change
+  const load = useCallback(async () => {
+    try {
+      const [j, u] = await Promise.all([
+        api.get("/jobs", { params: { q: debouncedSearch || undefined, page, page_size: pageSize } }),
+        api.get("/users"),
+      ]);
+      setJobs(j.data.items || []);
+      setTotal(j.data.total || 0);
+      setUsers(u.data);
+    } catch (e) {
+      console.error("jobs fetch failed", e);
+    }
+  }, [debouncedSearch, page]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const goPage = (p) => setPage(p);
   const userName = (id) => users.find((u) => u.user_id === id)?.name || "—";
 
   const submit = async () => {
@@ -352,8 +367,15 @@ export function AssetsConsumption() {
   const [form, setForm] = useState({ name: "", category: "General", total_quantity: 0, consumed: 0, unit: "units" });
   const canEdit = ["admin", "hod"].includes(user?.role);
 
-  const load = async () => { const { data } = await api.get("/assets"); setAssets(data); };
-  useEffect(() => { load(); }, []);
+  const load = useCallback(async () => {
+    try {
+      const { data } = await api.get("/assets");
+      setAssets(data);
+    } catch (e) {
+      console.error("assets fetch failed", e);
+    }
+  }, []);
+  useEffect(() => { load(); }, [load]);
 
   const submit = async () => {
     if (!form.name) { toast.error("Name required"); return; }
@@ -365,11 +387,11 @@ export function AssetsConsumption() {
     } catch (e) { toast.error(e.response?.data?.detail || "Failed"); }
   };
 
-  const chartData = assets.map((a) => ({
+  const chartData = useMemo(() => assets.map((a) => ({
     name: a.name.length > 14 ? a.name.slice(0, 14) + "…" : a.name,
     Consumed: a.consumed,
     Remaining: Math.max(a.total_quantity - a.consumed, 0),
-  }));
+  })), [assets]);
 
   return (
     <div className="space-y-6 fade-up">
@@ -449,20 +471,23 @@ export function AssetsConsumption() {
 }
 
 // ============== JOB PROGRESS REPORT ==============
+const PROGRESS_BUCKETS = [0, 25, 50, 75, 100];
 export function JobProgressReport() {
   const [jobs, setJobs] = useState([]);
   const [users, setUsers] = useState([]);
   useEffect(() => {
+    let mounted = true;
     Promise.all([api.get("/jobs", { params: { page: 1, page_size: 200 } }), api.get("/users")])
-      .then(([j, u]) => { setJobs(j.data.items || []); setUsers(u.data); });
+      .then(([j, u]) => { if (mounted) { setJobs(j.data.items || []); setUsers(u.data); } })
+      .catch((e) => console.error("progress fetch failed", e));
+    return () => { mounted = false; };
   }, []);
   const userName = (id) => users.find((u) => u.user_id === id)?.name || "—";
 
-  const buckets = [0, 25, 50, 75, 100];
-  const distribution = buckets.slice(0, -1).map((b, i) => ({
-    bucket: `${b}-${buckets[i + 1]}%`,
-    count: jobs.filter((j) => j.progress >= b && j.progress < (i === buckets.length - 2 ? buckets[i + 1] + 1 : buckets[i + 1])).length,
-  }));
+  const distribution = useMemo(() => PROGRESS_BUCKETS.slice(0, -1).map((b, i) => ({
+    bucket: `${b}-${PROGRESS_BUCKETS[i + 1]}%`,
+    count: jobs.filter((j) => j.progress >= b && j.progress < (i === PROGRESS_BUCKETS.length - 2 ? PROGRESS_BUCKETS[i + 1] + 1 : PROGRESS_BUCKETS[i + 1])).length,
+  })), [jobs]);
 
   return (
     <div className="space-y-6 fade-up">
@@ -516,6 +541,7 @@ function DocsSection({ kind, title, subtitle, accent = "blue" }) {
   const [docs, setDocs] = useState([]);
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const pageSize = 50;
@@ -523,20 +549,24 @@ function DocsSection({ kind, title, subtitle, accent = "blue" }) {
   const restricted = ["circular", "format"].includes(kind);
   const canPost = restricted ? ["admin", "hod"].includes(user?.role) : true;
 
-  const load = async (opts = {}) => {
-    const q = opts.q ?? search;
-    const p = opts.page ?? page;
-    const { data } = await api.get("/docs", { params: { kind, q: q || undefined, page: p, page_size: pageSize } });
-    setDocs(data.items || []);
-    setTotal(data.total || 0);
-  };
-  useEffect(() => { load({ page: 1 }); /* eslint-disable-next-line */ }, [kind]);
   useEffect(() => {
-    const t = setTimeout(() => { setPage(1); load({ q: search, page: 1 }); }, 300);
+    const t = setTimeout(() => setDebouncedSearch(search), 300);
     return () => clearTimeout(t);
-    // eslint-disable-next-line
   }, [search]);
-  const goPage = (p) => { setPage(p); load({ page: p }); };
+  useEffect(() => { setPage(1); }, [debouncedSearch, kind]);
+
+  const load = useCallback(async () => {
+    try {
+      const { data } = await api.get("/docs", { params: { kind, q: debouncedSearch || undefined, page, page_size: pageSize } });
+      setDocs(data.items || []);
+      setTotal(data.total || 0);
+    } catch (e) {
+      console.error("docs fetch failed", e);
+    }
+  }, [kind, debouncedSearch, page]);
+
+  useEffect(() => { load(); }, [load]);
+  const goPage = (p) => setPage(p);
 
   const submit = async () => {
     if (!form.title || !form.file) { toast.error("Title and file required"); return; }
@@ -644,26 +674,31 @@ export function Notices() {
   const [notices, setNotices] = useState([]);
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const pageSize = 50;
   const [form, setForm] = useState({ title: "", message: "", priority: "medium" });
   const canPost = ["admin", "hod"].includes(user?.role);
 
-  const load = async (opts = {}) => {
-    const q = opts.q ?? search;
-    const p = opts.page ?? page;
-    const { data } = await api.get("/notices", { params: { q: q || undefined, page: p, page_size: pageSize } });
-    setNotices(data.items || []);
-    setTotal(data.total || 0);
-  };
-  useEffect(() => { load({ page: 1 }); /* eslint-disable-next-line */ }, []);
   useEffect(() => {
-    const t = setTimeout(() => { setPage(1); load({ q: search, page: 1 }); }, 300);
+    const t = setTimeout(() => setDebouncedSearch(search), 300);
     return () => clearTimeout(t);
-    // eslint-disable-next-line
   }, [search]);
-  const goPage = (p) => { setPage(p); load({ page: p }); };
+  useEffect(() => { setPage(1); }, [debouncedSearch]);
+
+  const load = useCallback(async () => {
+    try {
+      const { data } = await api.get("/notices", { params: { q: debouncedSearch || undefined, page, page_size: pageSize } });
+      setNotices(data.items || []);
+      setTotal(data.total || 0);
+    } catch (e) {
+      console.error("notices fetch failed", e);
+    }
+  }, [debouncedSearch, page]);
+
+  useEffect(() => { load(); }, [load]);
+  const goPage = (p) => setPage(p);
 
   const submit = async () => {
     if (!form.title || !form.message) { toast.error("Title & message required"); return; }
@@ -762,8 +797,15 @@ export function Notices() {
 export function UserManagement() {
   const { user: me } = useAuth();
   const [users, setUsers] = useState([]);
-  const load = async () => { const { data } = await api.get("/users"); setUsers(data); };
-  useEffect(() => { load(); }, []);
+  const load = useCallback(async () => {
+    try {
+      const { data } = await api.get("/users");
+      setUsers(data);
+    } catch (e) {
+      console.error("users fetch failed", e);
+    }
+  }, []);
+  useEffect(() => { load(); }, [load]);
   const changeRole = async (user_id, role) => {
     try { await api.patch(`/users/${user_id}`, { role }); toast.success("Role updated"); load(); }
     catch { toast.error("Failed"); }
@@ -827,27 +869,31 @@ export function AuditLog() {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [resource, setResource] = useState("");
   const pageSize = 50;
 
-  const load = async (opts = {}) => {
-    const q = opts.q ?? search;
-    const r = opts.resource ?? resource;
-    const p = opts.page ?? page;
-    const { data } = await api.get("/audit", {
-      params: { q: q || undefined, resource: r || undefined, page: p, page_size: pageSize },
-    });
-    setItems(data.items || []);
-    setTotal(data.total || 0);
-  };
-  useEffect(() => { load({ page: 1 }); /* eslint-disable-next-line */ }, []);
   useEffect(() => {
-    const t = setTimeout(() => { setPage(1); load({ q: search, page: 1 }); }, 300);
+    const t = setTimeout(() => setDebouncedSearch(search), 300);
     return () => clearTimeout(t);
-    // eslint-disable-next-line
   }, [search]);
-  const goPage = (p) => { setPage(p); load({ page: p }); };
-  const changeResource = (r) => { setResource(r); setPage(1); load({ resource: r, page: 1 }); };
+  useEffect(() => { setPage(1); }, [debouncedSearch, resource]);
+
+  const load = useCallback(async () => {
+    try {
+      const { data } = await api.get("/audit", {
+        params: { q: debouncedSearch || undefined, resource: resource || undefined, page, page_size: pageSize },
+      });
+      setItems(data.items || []);
+      setTotal(data.total || 0);
+    } catch (e) {
+      console.error("audit fetch failed", e);
+    }
+  }, [debouncedSearch, resource, page]);
+
+  useEffect(() => { load(); }, [load]);
+  const goPage = (p) => setPage(p);
+  const changeResource = (r) => setResource(r);
 
   if (!["admin", "hod"].includes(me?.role)) {
     return <Card className="text-center text-slate-500 py-12">Admin / HOD access only.</Card>;

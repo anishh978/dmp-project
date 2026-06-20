@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, useCallback } from "react";
 import { Bell, Check, Briefcase, Megaphone, ShieldAlert, UserCog } from "lucide-react";
 import { api } from "@/lib/api";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -35,19 +35,21 @@ export default function TopBar() {
   const [unread, setUnread] = useState(0);
   const timerRef = useRef(null);
 
-  const fetchNotifs = async () => {
+  const fetchNotifs = useCallback(async () => {
     try {
       const { data } = await api.get("/notifications", { params: { page: 1, page_size: 30 } });
       setItems(data.items || []);
       setUnread(data.unread || 0);
-    } catch { /* silent */ }
-  };
+    } catch (e) {
+      console.error("notifications fetch failed", e);
+    }
+  }, []);
 
   useEffect(() => {
     fetchNotifs();
     timerRef.current = setInterval(fetchNotifs, 30000);
     return () => clearInterval(timerRef.current);
-  }, []);
+  }, [fetchNotifs]);
 
   const markAll = async () => {
     try {
@@ -55,7 +57,10 @@ export default function TopBar() {
       setItems((prev) => prev.map((n) => ({ ...n, read: true })));
       setUnread(0);
       toast.success("All notifications marked as read");
-    } catch { toast.error("Failed"); }
+    } catch (e) {
+      console.error("mark all failed", e);
+      toast.error("Failed");
+    }
   };
 
   const markOne = async (id) => {
@@ -63,7 +68,9 @@ export default function TopBar() {
       await api.post("/notifications/mark-read", { notif_ids: [id] });
       setItems((prev) => prev.map((n) => n.notif_id === id ? { ...n, read: true } : n));
       setUnread((u) => Math.max(0, u - 1));
-    } catch { /* silent */ }
+    } catch (e) {
+      console.error("mark notification failed", e);
+    }
   };
 
   return (

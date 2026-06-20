@@ -955,14 +955,12 @@ async def mark_read(payload: MarkReadRequest, request: Request,
                     authorization: Optional[str] = Header(default=None)):
     me = await get_current_user(request, session_token, authorization)
     if payload.all:
-        result = await db.notifications.update_many({"user_id": me.user_id, "read": False}, {"$set": {"read": True}})
+        filt = {"user_id": me.user_id, "read": False}
     elif payload.notif_ids:
-        result = await db.notifications.update_many(
-            {"user_id": me.user_id, "notif_id": {"$in": payload.notif_ids}},
-            {"$set": {"read": True}},
-        )
+        filt = {"user_id": me.user_id, "notif_id": {"$in": payload.notif_ids}}
     else:
         return {"updated": 0}
+    result = await db.notifications.update_many(filt, {"$set": {"read": True}})
     return {"updated": result.modified_count}
 
 

@@ -11,7 +11,11 @@ export const AuthProvider = ({ children }) => {
     try {
       const { data } = await api.get("/auth/me");
       setUser(data);
-    } catch {
+    } catch (e) {
+      // Not authenticated — expected on first load / after logout
+      if (e?.response?.status && e.response.status !== 401) {
+        console.error("auth/me failed", e);
+      }
       setUser(null);
     } finally {
       setLoading(false);
@@ -28,7 +32,7 @@ export const AuthProvider = ({ children }) => {
   }, [checkAuth]);
 
   const logout = async () => {
-    try { await api.post("/auth/logout"); } catch {}
+    try { await api.post("/auth/logout"); } catch (e) { console.error("logout error", e); }
     setUser(null);
   };
 
