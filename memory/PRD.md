@@ -38,8 +38,13 @@ User roles (from image):
 - Recharts dark theme, glass-morphism cards, Manrope + IBM Plex Sans typography.
 
 ## Test Status
-- Backend: 27/27 pytest cases pass (auth, RBAC, all CRUD, highlights).
-- Frontend: all critical Playwright flows verified for admin and non-executive views.
+- Backend: 32/32 pytest cases pass (auth, RBAC, all CRUD, highlights, profile-edit, email-no-key flow).
+- Frontend: all critical Playwright flows verified for admin and non-executive views, plus Phase 2 (profile edit + 4 search bars).
+
+## Phase 2 add-ons (2026-02)
+- **Profile editor**: sidebar "Edit profile" → dialog to rename (avatar auto-from-initials per user choice).
+- **Search filters**: text-search bars on Pending Jobs and on Circulars / Formats / Uploads.
+- **Email notifications** (Resend): backend hooks fire on new notice (to all users) and on new job assignment (to assignee). Gracefully no-ops if `RESEND_API_KEY` is empty. **User action required**: add a `re_...` key from https://resend.com Dashboard → API Keys to `/app/backend/.env` as `RESEND_API_KEY=re_xxx` and restart backend.
 
 ## Backlog (P0/P1/P2 — not yet built)
 - **P1**: Profile edit screen for users (name/picture).
