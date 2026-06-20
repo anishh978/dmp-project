@@ -48,6 +48,10 @@ function Pagination({ page, pageSize, total, onChange, testIdPrefix = "list" }) 
 }
 
 function ExportButtons({ resource, testIdPrefix }) {
+  const filenameBase = {
+    jobs: "dmp_job_progress",
+    assets: "dmp_assets_consumption",
+  }[resource] || `dmp_${resource}`;
   const exportFile = async (format) => {
     try {
       const res = await api.get(`/exports/${resource}`, { params: { format }, responseType: "blob" });
@@ -55,7 +59,7 @@ function ExportButtons({ resource, testIdPrefix }) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `dmp_${resource}.${format}`;
+      a.download = `${filenameBase}.${format}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
