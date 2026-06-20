@@ -358,7 +358,7 @@ async def auth_logout(response: Response,
 async def list_users(request: Request,
                      session_token: Optional[str] = Cookie(default=None),
                      authorization: Optional[str] = Header(default=None)):
-    user = await get_current_user(request, session_token, authorization)
+    await get_current_user(request, session_token, authorization)
     users = await db.users.find({}, {"_id": 0}).to_list(500)
     return users
 

@@ -1,0 +1,57 @@
+# Department Management Portal (DMP) — PRD
+
+## Original Problem Statement
+> Create a website with a login page where only valid emails should be allowed to log in, with a register button below and the name "DMP" at the top-left with proper styling. Create the sections shown in the image (Department Management Portal).
+
+Sections (from image): Sectional Highlights, Pending Jobs, Assets → Consumption pattern, Job Progress Report (with %age or graph), Circulars, Formats, Notice/Notification, Uploads.
+
+User roles (from image):
+1. **Admin** — can edit/visit profiles of everyone (access to all)
+2. **HOD / Account** — to assign tasks, check progress of other employees
+3. **Employee accounts** — 4 Executive, 6 Non-Executive
+
+## User Choices (confirmed via ask_human)
+- Authentication: Emergent-managed Google Social Login (with demo accounts for testing)
+- Demo accounts seeded: 1 Admin, 1 HOD, 1 Executive, 1 Non-Executive
+- Job Progress: percentage bars + bar/pie charts (Recharts)
+- File uploads: stored as base64 in MongoDB
+- Design: Modern dark glass-morphism
+
+## Architecture
+- **Backend**: FastAPI + Motor (async MongoDB) at `/api/*` routes.
+- **Frontend**: React 19 + react-router-dom 7 + Tailwind + Shadcn UI + Recharts.
+- **Auth**: Emergent OAuth → exchange `session_id` for `session_token`; stored httpOnly cookie + DB session row; `Authorization: Bearer` fallback supported.
+- **RBAC**: 4 roles enforced server-side per endpoint.
+
+## What's been implemented (2026-02 — MVP)
+- Login page: DMP logo top-left, "Continue with Google" button, 4 demo role tiles, Register toggle with email validation.
+- Auth flow: `/api/auth/session` (Emergent exchange), `/api/auth/demo-login`, `/api/auth/me`, `/api/auth/logout`; auto-seeded demo users; first real Google user becomes Admin.
+- Dashboard with persistent left sidebar + 8 sections + User Management (admin-only).
+- **Sectional Highlights**: KPIs (total/pending/in-progress/completed/employees/completion-rate) + bar + pie charts.
+- **Pending Jobs**: list/CRUD; Admin/HOD assign; assignees can update their own progress; auto-completes at 100%.
+- **Assets / Consumption Pattern**: cards w/ progress bars + stacked bar chart of consumed vs remaining.
+- **Job Progress Report**: distribution chart + per-job percent bars.
+- **Circulars / Formats**: file upload (base64), download, delete; Admin/HOD only.
+- **Uploads**: open to all roles.
+- **Notice / Notification**: priority-coded feed; Admin/HOD post; Admin deletes.
+- **User Management**: Admin can change anyone's role.
+- Recharts dark theme, glass-morphism cards, Manrope + IBM Plex Sans typography.
+
+## Test Status
+- Backend: 27/27 pytest cases pass (auth, RBAC, all CRUD, highlights).
+- Frontend: all critical Playwright flows verified for admin and non-executive views.
+
+## Backlog (P0/P1/P2 — not yet built)
+- **P1**: Profile edit screen for users (name/picture).
+- **P1**: Filtering & search across jobs, assets, docs, notices.
+- **P1**: Pagination for large lists.
+- **P2**: Email notifications for new notices / job assignments.
+- **P2**: Export reports (CSV/PDF) for Job Progress + Assets.
+- **P2**: Activity audit log (who changed what).
+- **P2**: Bulk asset import via CSV.
+- **P2**: Object-storage backed uploads (replace base64) for large files.
+
+## Next Tasks
+1. User profile page with picture upload.
+2. Search & filter bar on Jobs and Docs.
+3. Pagination + virtualized lists for scale.
