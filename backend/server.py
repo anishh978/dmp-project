@@ -1020,6 +1020,22 @@ async def root():
     return {"service": "DMP API", "status": "ok"}
 
 
+# ====================== CRON (Vercel Cron calls this instead of APScheduler) ======================
+@api_router.post("/cron/daily-digest")
+async def cron_daily_digest(authorization: Optional[str] = Header(default=None)):
+    """
+    Triggered by Vercel Cron (see vercel.json) instead of APScheduler, since
+    serverless functions don't keep a persistent process alive for in-process
+    scheduling. Protect with CRON_SECRET so it can't be triggered by randoms.
+    """
+    expected = os.environ.get("CRON_SECRET", "")
+    provided = (authorization or "").replace("Bearer ", "").strip()
+    if not expected or provided != expected:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    await send_daily_digests()
+    return {"ok": True, "ran_at": _now().isoformat()}
+
+
 # ====================== APP ======================
 app.include_router(api_router)
 
@@ -1047,7 +1063,11 @@ async def on_startup():
     except Exception as e:
         logger.warning(f"TTL index creation skipped: {e}")
     # Daily digest at 09:00 UTC
-    if not scheduler.running:
+    # On Vercel (serverless), there's no persistent process for APScheduler to
+    # run in, so the schedule is handled instead by Vercel Cron hitting
+    # POST /api/cron/daily-digest (see vercel.json). Only start the in-process
+    # scheduler when NOT running on Vercel (e.g. local dev / a traditional host).
+    if not os.environ.get("VERCEL") and not scheduler.running:
         scheduler.add_job(
             send_daily_digests,
             CronTrigger(hour=9, minute=0, timezone="UTC"),

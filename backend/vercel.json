@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "builds": [
+    { "src": "server.py", "use": "@vercel/python" }
+  ],
+  "routes": [
+    { "src": "/(.*)", "dest": "server.py" }
+  ],
+  "crons": [
+    { "path": "/api/cron/daily-digest", "schedule": "0 9 * * *" }
+  ]
+}
