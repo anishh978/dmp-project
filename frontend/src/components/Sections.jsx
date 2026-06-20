@@ -819,3 +819,115 @@ export function UserManagement() {
     </div>
   );
 }
+
+// ============== AUDIT LOG (Admin + HOD) ==============
+export function AuditLog() {
+  const { user: me } = useAuth();
+  const [items, setItems] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState("");
+  const [resource, setResource] = useState("");
+  const pageSize = 50;
+
+  const load = async (opts = {}) => {
+    const q = opts.q ?? search;
+    const r = opts.resource ?? resource;
+    const p = opts.page ?? page;
+    const { data } = await api.get("/audit", {
+      params: { q: q || undefined, resource: r || undefined, page: p, page_size: pageSize },
+    });
+    setItems(data.items || []);
+    setTotal(data.total || 0);
+  };
+  useEffect(() => { load({ page: 1 }); /* eslint-disable-next-line */ }, []);
+  useEffect(() => {
+    const t = setTimeout(() => { setPage(1); load({ q: search, page: 1 }); }, 300);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line
+  }, [search]);
+  const goPage = (p) => { setPage(p); load({ page: p }); };
+  const changeResource = (r) => { setResource(r); setPage(1); load({ resource: r, page: 1 }); };
+
+  if (!["admin", "hod"].includes(me?.role)) {
+    return <Card className="text-center text-slate-500 py-12">Admin / HOD access only.</Card>;
+  }
+
+  const actionColor = (a) => ({
+    create: "border-emerald-500/30 text-emerald-400",
+    update: "border-blue-500/30 text-blue-400",
+    delete: "border-rose-500/30 text-rose-400",
+  })[a] || "border-slate-500/30 text-slate-400";
+
+  return (
+    <div className="space-y-6 fade-up">
+      <div>
+        <div className="label-up text-blue-400">Compliance</div>
+        <h1 className="font-heading font-extrabold text-white text-3xl sm:text-4xl mt-2 tracking-tight">Audit Log</h1>
+        <p className="text-slate-400 text-sm mt-2">Who did what — last {total} actions across the portal.</p>
+      </div>
+
+      <Card className="p-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex-1 flex items-center gap-3 min-w-[240px]">
+            <Search className="w-4 h-4 text-slate-500" />
+            <input
+              type="text" value={search} onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search by actor, action, summary…"
+              data-testid="audit-search-input"
+              className="flex-1 bg-transparent text-sm text-white placeholder:text-slate-500 outline-none"
+            />
+          </div>
+          <Select value={resource || "all"} onValueChange={(v) => changeResource(v === "all" ? "" : v)}>
+            <SelectTrigger className="w-48" data-testid="audit-resource-filter"><SelectValue placeholder="All resources" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All resources</SelectItem>
+              <SelectItem value="job">Jobs</SelectItem>
+              <SelectItem value="notice">Notices</SelectItem>
+              <SelectItem value="asset">Assets</SelectItem>
+              <SelectItem value="doc">Docs</SelectItem>
+              <SelectItem value="user">Users</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      </Card>
+
+      <Card className="p-0 overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left label-up text-slate-400 border-b border-white/10">
+                <th className="px-6 py-4 w-44">When</th>
+                <th className="px-4 py-4">Actor</th>
+                <th className="px-4 py-4 w-24">Action</th>
+                <th className="px-4 py-4 w-24">Resource</th>
+                <th className="px-4 py-4">Summary</th>
+                <th className="px-4 py-4 w-40">Resource ID</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.length === 0 && (
+                <tr><td colSpan={6} className="text-center text-slate-500 py-10">No audit entries yet.</td></tr>
+              )}
+              {items.map((a) => (
+                <tr key={a.audit_id} className="border-b border-white/5 hover:bg-white/[0.02]" data-testid={`audit-row-${a.audit_id}`}>
+                  <td className="px-6 py-3 text-xs text-slate-400 font-mono-ui">{new Date(a.created_at).toLocaleString()}</td>
+                  <td className="px-4 py-3">
+                    <div className="text-white">{a.actor_name}</div>
+                    <div className="text-[10px] text-slate-500">{ROLES[a.actor_role]?.label || a.actor_role}</div>
+                  </td>
+                  <td className="px-4 py-3"><Badge variant="outline" className={actionColor(a.action)}>{a.action}</Badge></td>
+                  <td className="px-4 py-3 text-slate-300">{a.resource}</td>
+                  <td className="px-4 py-3 text-slate-300">{a.summary || <span className="text-slate-600 italic">—</span>}</td>
+                  <td className="px-4 py-3 text-xs text-slate-500 font-mono-ui truncate max-w-[160px]">{a.resource_id}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <Pagination page={page} pageSize={pageSize} total={total} onChange={goPage} testIdPrefix="audit" />
+      </Card>
+    </div>
+  );
+}
+

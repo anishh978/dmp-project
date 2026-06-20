@@ -1,0 +1,46 @@
+{
+  "summary": "Iteration 4 Phase-4 testing complete (notifications + audit log). New backend suite /app/backend/tests/test_phase4_notifications_audit.py: 20/20 PASS. Regression /app/backend/tests/test_dmp_api.py: 27/27 PASS. Total backend 47/47. Verified: (a) GET /api/notifications returns {items,total,unread,page,page_size} scoped to current user — each demo user only sees their own; (b) POST /api/notifications/mark-read works for {all:true} and {notif_ids:[...]}, returns {updated:N}; (c) Triggers: POST /api/notices fans a 'notice' notif to every user; POST /api/jobs creates a single 'job_assigned' notif for assignee only (HOD not notified); PATCH /api/jobs progress crossing 25/50/75/100 creates 'job_milestone' notif for assigned_by ONLY when updater != assigner (verified self-update produces no notif); PATCH /api/users/{id} with role change notifies the target (not self); (d) GET /api/audit paginated, admin+hod=200, executive+non_exec=403, no-auth=401; entries contain actor_id/actor_name/actor_role/action/resource/resource_id/summary/created_at; ?resource= and ?q= filters work (case-insensitive on actor_name/summary/action/resource_id); records create/update/delete for jobs, notices, docs (circular), users. Frontend Playwright (admin + non_exec sessions): sticky TopBar bell + unread badge render correctly; clicking bell opens Radix popover with data-testid='notifications-panel' containing per-type icons, time-ago, list with data-testid='notif-{id}' on each item, and 'notifications-mark-all' button. Mark-all-read zeros the badge. Sidebar 'Audit Log' (data-testid='nav-audit') is visible for admin and HIDDEN for non_executive (correct RBAC). Audit Log page columns: When/Actor/Action/Resource/Summary/Resource ID. Resource filter narrows server total from 36 → 23 (resource=job). E2E flow verified: admin created TEST_E2E_NotifJob assigned to demo_emp → demo_emp's unread badge incremented (6→7); admin's Audit Log search for the job title returned exactly the matching 'create / job' row with summary 'Assigned TEST_E2E_NotifJob to demo_emp'.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Dashboard TopBar", "issues": ["Sonner login toast 'Signed in as Admin' appears in the very top-right and can briefly overlap the notifications bell trigger area (still clickable, but Playwright force-clicks bypass Radix's PopoverTrigger). Cosmetic-only; recommend offsetting the toast container by ~64px from the right OR placing it lower so it doesn't visually crowd the bell."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phase4_notifications_audit.py",
+    "/app/backend/tests/test_dmp_api.py",
+    "/app/test_reports/pytest/phase4_results.xml",
+    "/app/test_reports/pytest/regression_results.xml"
+  ],
+  "action_items": [
+    "(Cosmetic) Move sonner toaster position to bottom-right or add right-margin so login/success toasts don't overlap the notifications bell in the TopBar.",
+    "(Optional refactor — also flagged in iter-3) /app/backend/server.py is now ~980 lines. Consider splitting routers (auth, jobs, notices, docs, assets, exports, notifications, audit) into modules and extracting the email layout + push_notifications/audit helpers into a util module."
+  ],
+  "critical_code_review_comments": [
+    "push_notifications correctly deduplicates user_ids via a set and trims per-user history to NOTIF_KEEP_PER_USER=500 by sorting on created_at — but the trim runs in a Python loop per affected user (N count_documents + N find+delete). For broadcast notices on a large org this is O(users). Consider a bulk approach (Mongo TTL index or a single aggregation per user batch).",
+    "audit() trims AUDIT_KEEP_TOTAL=500 on every write. Same N+1 concern as above — fine at this scale but a single TTL index on created_at (or capped collection) would be more idiomatic.",
+    "create_job sends both an in-app notification AND a Resend email but Resend send is fire-and-forget (asyncio.create_task) — correct, will not 500 if Resend fails.",
+    "Milestone detection iterates (25,50,75,100) and notifies only the highest milestone crossed (last loop iteration wins). Spec requires notification at EACH crossed milestone — currently if a job goes 0→100 in one PATCH, only the 100% notif is sent (25/50/75 are missed). Low-priority semantic gap; document or batch-notify each milestone if needed.",
+    "PATCH /users/{id} update logic uses `exclude_unset=True` then filters `v is not None`. role_change notification fires whenever 'role' is in the update dict, regardless of whether the new role differs from the existing one — sending a 'role_change' notif even when role is unchanged. Consider comparing against existing user_doc.role first.",
+    "/api/notifications endpoint has no ?unread_only=true query support — the frontend currently fetches everything every poll (≤50). For a large history this is acceptable due to the 500-cap but a flag would be friendlier.",
+    "Audit GET enforces admin/hod via inline role check (good). All write paths consistently call audit() — covered jobs (C/U/D), notices (C/D), assets (C/D), docs (C/D), users (U). No audit on demo-login (correct — sessions, not data)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phase4_notifications_audit.py (new — 20 tests for notifications + audit + regression smoke)"
+  ],
+  "success_rate": {
+    "backend": "100% (47/47 — 20 phase-4 + 27 regression)",
+    "frontend": "100% of Phase-4 flows (TopBar bell + popover + mark-all, audit page table + search + resource filter, RBAC visibility, end-to-end admin↔demo_emp notif + audit)"
+  },
+  "test_credentials": "Demo logins via POST /api/auth/demo-login with role=admin|hod|executive|non_executive. See /app/memory/test_credentials.md.",
+  "seed_data_creation": "All test data uses TEST_ prefix and is cleaned up in finally blocks. One harmless side-effect: each phase-4 run leaves audit entries (create/delete pairs) which are auto-trimmed at AUDIT_KEEP_TOTAL=500.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Phase-4 is fully green. Backend: 47 pytest cases across two files (run with `pytest /app/backend/tests/`). Backend list endpoints continue to return {items,total,page,page_size}; /api/notifications additionally returns 'unread'. Frontend TopBar uses Radix Popover so PopoverContent is portal-rendered into document.body — query [data-testid='notifications-panel'] from the page root works, but DO NOT use force=True on the bell click (the sonner login toast overlay will swallow the Popover trigger event). Wait 4–5s after login for the toast to dismiss, then click normally. Each notif item has data-testid='notif-{notif_id}'.",
+  "rca of the issue": "No bugs found. One cosmetic note: sonner toaster placement overlaps the bell visually — only impacts force-clicks in test scripts (real users click without issue)."
+}

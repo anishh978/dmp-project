@@ -161,6 +161,29 @@ class NoticeCreate(BaseModel):
 class DemoLoginRequest(BaseModel):
     role: Role
 
+
+class Notification(BaseModel):
+    notif_id: str = Field(default_factory=lambda: f"ntf_{uuid.uuid4().hex[:10]}")
+    user_id: str
+    type: Literal["job_assigned", "job_milestone", "notice", "role_change"] = "notice"
+    title: str
+    body: str = ""
+    link: Optional[str] = None
+    read: bool = False
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class AuditEntry(BaseModel):
+    audit_id: str = Field(default_factory=lambda: f"aud_{uuid.uuid4().hex[:10]}")
+    actor_id: str
+    actor_name: str
+    actor_role: str
+    action: str  # e.g. "create", "update", "delete"
+    resource: str  # e.g. "job", "asset", "notice", "doc", "user"
+    resource_id: str
+    summary: str = ""
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
 # ====================== AUTH HELPERS ======================
 def _now():
     return datetime.now(timezone.utc)
@@ -204,6 +227,47 @@ def _serialize(doc: dict) -> dict:
         else:
             out[k] = v
     return out
+
+
+# ====================== NOTIFICATIONS / AUDIT HELPERS ======================
+NOTIF_KEEP_PER_USER = 500
+AUDIT_KEEP_TOTAL = 500
+
+
+async def push_notifications(user_ids: List[str], n_type: str, title: str, body: str, link: Optional[str] = None) -> None:
+    seen = set()
+    docs = []
+    for uid in user_ids:
+        if not uid or uid in seen:
+            continue
+        seen.add(uid)
+        n = Notification(user_id=uid, type=n_type, title=title, body=body, link=link)  # type: ignore[arg-type]
+        docs.append(_serialize(n.model_dump()))
+    if not docs:
+        return
+    await db.notifications.insert_many(docs)
+    # Trim per-user to last N
+    for uid in seen:
+        total = await db.notifications.count_documents({"user_id": uid})
+        if total > NOTIF_KEEP_PER_USER:
+            excess = total - NOTIF_KEEP_PER_USER
+            old = await db.notifications.find({"user_id": uid}, {"_id": 1}).sort("created_at", 1).limit(excess).to_list(excess)
+            if old:
+                await db.notifications.delete_many({"_id": {"$in": [o["_id"] for o in old]}})
+
+
+async def audit(actor: "User", action: str, resource: str, resource_id: str, summary: str = "") -> None:
+    entry = AuditEntry(
+        actor_id=actor.user_id, actor_name=actor.name, actor_role=actor.role,
+        action=action, resource=resource, resource_id=resource_id, summary=summary,
+    )
+    await db.audit_log.insert_one(_serialize(entry.model_dump()))
+    total = await db.audit_log.count_documents({})
+    if total > AUDIT_KEEP_TOTAL:
+        excess = total - AUDIT_KEEP_TOTAL
+        old = await db.audit_log.find({}, {"_id": 1}).sort("created_at", 1).limit(excess).to_list(excess)
+        if old:
+            await db.audit_log.delete_many({"_id": {"$in": [o["_id"] for o in old]}})
 
 # ====================== SEED DATA ======================
 DEMO_USERS = [
@@ -418,7 +482,13 @@ async def update_user(user_id: str, payload: UserUpdate, request: Request,
         raise HTTPException(status_code=403, detail="Only admin can change role")
     if not update:
         return {"ok": True}
+    role_changed = "role" in update
     await db.users.update_one({"user_id": user_id}, {"$set": update})
+    await audit(me, "update", "user", user_id, f"Updated {', '.join(update.keys())}")
+    if role_changed and user_id != me.user_id:
+        await push_notifications([user_id], "role_change",
+                                 f"Your role was updated to {update['role']}",
+                                 f"Updated by {me.name}")
     return {"ok": True}
 
 
@@ -457,6 +527,11 @@ async def create_job(payload: JobCreate, request: Request,
         raise HTTPException(status_code=403, detail="Only Admin/HOD can assign jobs")
     job = Job(**payload.model_dump(), assigned_by=me.user_id)
     await db.jobs.insert_one(_serialize(job.model_dump()))
+    await audit(me, "create", "job", job.job_id, f"Assigned '{job.title}' to {job.assigned_to}")
+    # In-app notify assignee
+    await push_notifications([job.assigned_to], "job_assigned",
+                             f"New job assigned: {job.title}",
+                             f"Assigned by {me.name} · Priority: {job.priority}")
     # Notify assignee
     assignee = await db.users.find_one({"user_id": job.assigned_to}, {"_id": 0})
     if assignee:
@@ -485,6 +560,7 @@ async def update_job(job_id: str, payload: JobUpdate, request: Request,
     if me.role not in ("admin", "hod") and not is_assignee:
         raise HTTPException(status_code=403, detail="Forbidden")
     update = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    milestone_hit = None
     if "progress" in update:
         p = max(0, min(100, int(update["progress"])))
         update["progress"] = p
@@ -492,7 +568,18 @@ async def update_job(job_id: str, payload: JobUpdate, request: Request,
             update["status"] = "completed"
         elif p > 0 and "status" not in update:
             update["status"] = "in_progress"
+        # detect milestone (25/50/75/100)
+        old_p = int(job.get("progress", 0) or 0)
+        for m in (25, 50, 75, 100):
+            if old_p < m <= p:
+                milestone_hit = m
     await db.jobs.update_one({"job_id": job_id}, {"$set": update})
+    await audit(me, "update", "job", job_id, f"Updated '{job.get('title','')}' ({', '.join(update.keys())})")
+    # Notify assigner on milestones
+    if milestone_hit and job.get("assigned_by") and job["assigned_by"] != me.user_id:
+        await push_notifications([job["assigned_by"]], "job_milestone",
+                                 f"{milestone_hit}% milestone — {job.get('title','')}",
+                                 f"{me.name} pushed progress to {milestone_hit}%")
     return {"ok": True}
 
 
@@ -503,7 +590,9 @@ async def delete_job(job_id: str, request: Request,
     me = await get_current_user(request, session_token, authorization)
     if me.role not in ("admin", "hod"):
         raise HTTPException(status_code=403, detail="Forbidden")
+    job = await db.jobs.find_one({"job_id": job_id}, {"_id": 0, "title": 1})
     await db.jobs.delete_one({"job_id": job_id})
+    await audit(me, "delete", "job", job_id, f"Deleted '{(job or {}).get('title','')}'")
     return {"ok": True}
 
 
@@ -526,6 +615,7 @@ async def create_asset(payload: AssetCreate, request: Request,
         raise HTTPException(status_code=403, detail="Forbidden")
     asset = Asset(**payload.model_dump())
     await db.assets.insert_one(_serialize(asset.model_dump()))
+    await audit(me, "create", "asset", asset.asset_id, f"Added '{asset.name}' ({asset.total_quantity} {asset.unit})")
     return asset.model_dump()
 
 
@@ -537,6 +627,7 @@ async def delete_asset(asset_id: str, request: Request,
     if me.role not in ("admin", "hod"):
         raise HTTPException(status_code=403, detail="Forbidden")
     await db.assets.delete_one({"asset_id": asset_id})
+    await audit(me, "delete", "asset", asset_id, "")
     return {"ok": True}
 
 
@@ -583,6 +674,7 @@ async def create_doc(payload: FileDocCreate, request: Request,
         raise HTTPException(status_code=403, detail="Only Admin/HOD can post here")
     doc = FileDoc(**payload.model_dump(), uploaded_by=me.user_id, uploaded_by_name=me.name)
     await db.file_docs.insert_one(_serialize(doc.model_dump()))
+    await audit(me, "create", "doc", doc.doc_id, f"Uploaded {doc.kind} '{doc.title}'")
     out = doc.model_dump()
     out.pop("file_base64", None)
     return out
@@ -599,6 +691,7 @@ async def delete_doc(doc_id: str, request: Request,
     if me.role != "admin" and doc["uploaded_by"] != me.user_id:
         raise HTTPException(status_code=403, detail="Forbidden")
     await db.file_docs.delete_one({"doc_id": doc_id})
+    await audit(me, "delete", "doc", doc_id, f"Deleted {doc.get('kind','')} '{doc.get('title','')}'")
     return {"ok": True}
 
 
@@ -633,6 +726,12 @@ async def create_notice(payload: NoticeCreate, request: Request,
         raise HTTPException(status_code=403, detail="Forbidden")
     notice = Notice(**payload.model_dump(), created_by=me.user_id, created_by_name=me.name)
     await db.notices.insert_one(_serialize(notice.model_dump()))
+    await audit(me, "create", "notice", notice.notice_id, f"Posted '{notice.title}' ({notice.priority})")
+    # In-app notify all users
+    all_users = await db.users.find({}, {"_id": 0, "user_id": 1}).to_list(1000)
+    user_ids = [u["user_id"] for u in all_users]
+    await push_notifications(user_ids, "notice", f"New notice: {notice.title}",
+                             f"Priority {notice.priority.upper()} · Posted by {me.name}")
     # Email all users
     users = await db.users.find({}, {"_id": 0, "email": 1, "name": 1}).to_list(1000)
     recipients = [u.get("email") for u in users if u.get("email")]
@@ -656,6 +755,7 @@ async def delete_notice(notice_id: str, request: Request,
     if me.role != "admin":
         raise HTTPException(status_code=403, detail="Only admin can delete notices")
     await db.notices.delete_one({"notice_id": notice_id})
+    await audit(me, "delete", "notice", notice_id, "")
     return {"ok": True}
 
 
@@ -759,6 +859,73 @@ async def export_assets(format: Literal["csv", "pdf"], request: Request,
     if format == "csv":
         return _csv_response([headers] + rows, "dmp_assets_consumption.csv")
     return _pdf_response("Assets · Consumption Pattern", headers, rows, "dmp_assets_consumption.pdf")
+
+
+# ====================== NOTIFICATIONS ======================
+@api_router.get("/notifications")
+async def list_notifications(request: Request,
+                             page: int = 1,
+                             page_size: int = 50,
+                             session_token: Optional[str] = Cookie(default=None),
+                             authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    page = max(1, page)
+    page_size = max(1, min(200, page_size))
+    skip = (page - 1) * page_size
+    cursor = db.notifications.find({"user_id": me.user_id}, {"_id": 0}).sort("created_at", -1).skip(skip).limit(page_size)
+    items = await cursor.to_list(page_size)
+    total = await db.notifications.count_documents({"user_id": me.user_id})
+    unread = await db.notifications.count_documents({"user_id": me.user_id, "read": False})
+    return {"items": items, "total": total, "unread": unread, "page": page, "page_size": page_size}
+
+
+class MarkReadRequest(BaseModel):
+    notif_ids: Optional[List[str]] = None
+    all: bool = False
+
+
+@api_router.post("/notifications/mark-read")
+async def mark_read(payload: MarkReadRequest, request: Request,
+                    session_token: Optional[str] = Cookie(default=None),
+                    authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    if payload.all:
+        result = await db.notifications.update_many({"user_id": me.user_id, "read": False}, {"$set": {"read": True}})
+    elif payload.notif_ids:
+        result = await db.notifications.update_many(
+            {"user_id": me.user_id, "notif_id": {"$in": payload.notif_ids}},
+            {"$set": {"read": True}},
+        )
+    else:
+        return {"updated": 0}
+    return {"updated": result.modified_count}
+
+
+# ====================== AUDIT LOG ======================
+@api_router.get("/audit")
+async def list_audit(request: Request,
+                     q: Optional[str] = None,
+                     resource: Optional[str] = None,
+                     page: int = 1,
+                     page_size: int = 50,
+                     session_token: Optional[str] = Cookie(default=None),
+                     authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    if me.role not in ("admin", "hod"):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    query: dict = {}
+    if resource:
+        query["resource"] = resource
+    if q:
+        regex = {"$regex": q, "$options": "i"}
+        query["$or"] = [{"actor_name": regex}, {"summary": regex}, {"resource_id": regex}, {"action": regex}]
+    page = max(1, page)
+    page_size = max(1, min(200, page_size))
+    skip = (page - 1) * page_size
+    cursor = db.audit_log.find(query, {"_id": 0}).sort("created_at", -1).skip(skip).limit(page_size)
+    items = await cursor.to_list(page_size)
+    total = await db.audit_log.count_documents(query)
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 # ====================== HIGHLIGHTS / KPIs ======================

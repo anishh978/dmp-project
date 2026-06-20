@@ -2,9 +2,10 @@ import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import Sidebar from "@/components/Sidebar";
+import TopBar from "@/components/TopBar";
 import {
   SectionalHighlights, PendingJobs, AssetsConsumption, JobProgressReport,
-  Circulars, Formats, Notices, Uploads, UserManagement,
+  Circulars, Formats, Notices, Uploads, UserManagement, AuditLog,
 } from "@/components/Sections";
 
 export default function Dashboard() {
@@ -34,13 +35,15 @@ export default function Dashboard() {
     notices: <Notices />,
     uploads: <Uploads />,
     users: <UserManagement />,
+    audit: <AuditLog />,
   }[active];
 
   return (
     <div className="min-h-screen bg-[#080B14] bg-grid">
       <Sidebar active={active} onChange={setActive} />
-      <main className="ml-0 md:ml-64 min-h-screen p-6 lg:p-10">
-        <div className="max-w-7xl mx-auto" data-testid="dashboard-content">
+      <main className="ml-0 md:ml-64 min-h-screen">
+        <TopBar />
+        <div className="p-6 lg:p-10 max-w-7xl mx-auto" data-testid="dashboard-content">
           {section}
         </div>
       </main>

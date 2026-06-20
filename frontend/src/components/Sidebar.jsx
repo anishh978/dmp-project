@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { LayoutGrid, Activity, Briefcase, Boxes, BarChart3, FileText, FolderOpen, Bell, Upload, Users, LogOut, UserCog } from "lucide-react";
+import { LayoutGrid, Activity, Briefcase, Boxes, BarChart3, FileText, FolderOpen, Bell, Upload, Users, LogOut, UserCog, ScrollText } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { ROLES, api } from "@/lib/api";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -22,6 +22,7 @@ const NAV = [
 export default function Sidebar({ active, onChange }) {
   const { user, logout, checkAuth } = useAuth();
   const isAdmin = user?.role === "admin";
+  const canAudit = ["admin", "hod"].includes(user?.role);
   const [profileOpen, setProfileOpen] = useState(false);
   const [nameInput, setNameInput] = useState(user?.name || "");
 
@@ -80,6 +81,20 @@ export default function Sidebar({ active, onChange }) {
           >
             <Users className={`w-4 h-4 ${active === "users" ? "text-blue-400" : ""}`} />
             <span className="truncate text-left">User Management</span>
+          </button>
+        )}
+        {canAudit && (
+          <button
+            onClick={() => onChange("audit")}
+            data-testid="nav-audit"
+            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm transition-all ${
+              active === "audit"
+                ? "bg-blue-500/15 text-white border border-blue-500/30"
+                : "text-slate-400 hover:text-white hover:bg-white/5 border border-transparent"
+            }`}
+          >
+            <ScrollText className={`w-4 h-4 ${active === "audit" ? "text-blue-400" : ""}`} />
+            <span className="truncate text-left">Audit Log</span>
           </button>
         )}
       </nav>
