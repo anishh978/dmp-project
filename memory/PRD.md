@@ -46,6 +46,10 @@ User roles (from image):
 - **Search filters**: text-search bars on Pending Jobs and on Circulars / Formats / Uploads.
 - **Email notifications** (Resend): backend hooks fire on new notice (to all users) and on new job assignment (to assignee). Gracefully no-ops if `RESEND_API_KEY` is empty. **User action required**: add a `re_...` key from https://resend.com Dashboard → API Keys to `/app/backend/.env` as `RESEND_API_KEY=re_xxx` and restart backend.
 
+## Phase 5 add-ons (2026-02)
+- **TTL indexes** on `notifications.expires_at` (90d), `audit_log.expires_at` (365d), and `digest_pending.expires_at` (14d safety). MongoDB now handles retention idiomatically — Python-loop trim removed from `push_notifications()` and `audit()`.
+- **Daily email digest** at 09:00 UTC via APScheduler — replaces per-event Resend calls. Events (new notice, job assigned, milestone crossed, role change) now queue into `digest_pending`; one consolidated email per user per day, then queue is cleared. Real email delivery to `h63595684@gmail.com` verified end-to-end.
+
 ## Phase 4 add-ons (2026-02)
 - **In-app notification bell** (top-right of dashboard): polls every 30s, unread count badge, type-coded icons, time-ago labels, mark-all-read + click-to-mark-single. Triggers: new notice (→ all users), new job assigned (→ assignee), each crossed milestone 25/50/75/100% (→ assigner, only if updater ≠ assigner), role changes (→ target user).
 - **Audit log** (Admin + HOD only): records create/update/delete for jobs, notices, assets, docs, users. Searchable + filterable by resource, server-paginated, auto-trimmed to last 500 entries.
