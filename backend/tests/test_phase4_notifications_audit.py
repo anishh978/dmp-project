@@ -177,15 +177,19 @@ class TestNotificationTriggers:
             requests.delete(f"{API}/jobs/{jid}", headers=H(admin["session_token"]), timeout=20)
 
     def test_role_change_notifies_target_not_self(self, admin):
-        # Update demo_emp's role to non_executive (idempotent, but role key present → triggers notif)
+        # Phase-5 update: role_change notif only fires when role ACTUALLY changes.
+        # So toggle the role (non_executive → executive → non_executive).
         before = requests.get(f"{API}/notifications", headers=H(_login("non_executive")["session_token"]), timeout=20).json()["total"]
-        r = requests.patch(f"{API}/users/demo_emp", json={"role": "non_executive"},
+        r = requests.patch(f"{API}/users/demo_emp", json={"role": "executive"},
                            headers=H(admin["session_token"]), timeout=20)
         assert r.status_code == 200
         time.sleep(0.3)
         after_emp = requests.get(f"{API}/notifications", headers=H(_login("non_executive")["session_token"]), timeout=20).json()
         assert after_emp["total"] == before + 1
         assert after_emp["items"][0]["type"] == "role_change"
+        # Restore role
+        requests.patch(f"{API}/users/demo_emp", json={"role": "non_executive"},
+                       headers=H(admin["session_token"]), timeout=20)
 
         # Self-edit: admin updates own name → no role_change notif on self
         before_admin = requests.get(f"{API}/notifications", headers=H(admin["session_token"]), timeout=20).json()["total"]

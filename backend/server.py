@@ -12,6 +12,8 @@ from pathlib import Path
 from pydantic import BaseModel, Field, EmailStr
 from typing import Optional, List, Literal
 from datetime import datetime, timezone, timedelta
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -230,30 +232,26 @@ def _serialize(doc: dict) -> dict:
 
 
 # ====================== NOTIFICATIONS / AUDIT HELPERS ======================
-NOTIF_KEEP_PER_USER = 500
-AUDIT_KEEP_TOTAL = 500
+# TTL retention (auto-deleted by Mongo via index on `expires_at`)
+NOTIF_TTL_DAYS = 90
+AUDIT_TTL_DAYS = 365
+DIGEST_PENDING_TTL_DAYS = 14  # safety net
 
 
 async def push_notifications(user_ids: List[str], n_type: str, title: str, body: str, link: Optional[str] = None) -> None:
     seen = set()
     docs = []
+    expires_at = _now() + timedelta(days=NOTIF_TTL_DAYS)
     for uid in user_ids:
         if not uid or uid in seen:
             continue
         seen.add(uid)
         n = Notification(user_id=uid, type=n_type, title=title, body=body, link=link)  # type: ignore[arg-type]
-        docs.append(_serialize(n.model_dump()))
-    if not docs:
-        return
-    await db.notifications.insert_many(docs)
-    # Trim per-user to last N
-    for uid in seen:
-        total = await db.notifications.count_documents({"user_id": uid})
-        if total > NOTIF_KEEP_PER_USER:
-            excess = total - NOTIF_KEEP_PER_USER
-            old = await db.notifications.find({"user_id": uid}, {"_id": 1}).sort("created_at", 1).limit(excess).to_list(excess)
-            if old:
-                await db.notifications.delete_many({"_id": {"$in": [o["_id"] for o in old]}})
+        doc = _serialize(n.model_dump())
+        doc["expires_at"] = expires_at  # BSON date for TTL
+        docs.append(doc)
+    if docs:
+        await db.notifications.insert_many(docs)
 
 
 async def audit(actor: "User", action: str, resource: str, resource_id: str, summary: str = "") -> None:
@@ -261,13 +259,90 @@ async def audit(actor: "User", action: str, resource: str, resource_id: str, sum
         actor_id=actor.user_id, actor_name=actor.name, actor_role=actor.role,
         action=action, resource=resource, resource_id=resource_id, summary=summary,
     )
-    await db.audit_log.insert_one(_serialize(entry.model_dump()))
-    total = await db.audit_log.count_documents({})
-    if total > AUDIT_KEEP_TOTAL:
-        excess = total - AUDIT_KEEP_TOTAL
-        old = await db.audit_log.find({}, {"_id": 1}).sort("created_at", 1).limit(excess).to_list(excess)
-        if old:
-            await db.audit_log.delete_many({"_id": {"$in": [o["_id"] for o in old]}})
+    doc = _serialize(entry.model_dump())
+    doc["expires_at"] = _now() + timedelta(days=AUDIT_TTL_DAYS)
+    await db.audit_log.insert_one(doc)
+
+
+async def queue_digest(user_ids: List[str], kind: str, title: str, body: str) -> None:
+    """Queue an entry to be included in the daily 09:00 UTC digest email."""
+    seen = set()
+    docs = []
+    expires_at = _now() + timedelta(days=DIGEST_PENDING_TTL_DAYS)
+    created_at = _now().isoformat()
+    for uid in user_ids:
+        if not uid or uid in seen:
+            continue
+        seen.add(uid)
+        docs.append({
+            "user_id": uid,
+            "kind": kind,
+            "title": title,
+            "body": body,
+            "created_at": created_at,
+            "expires_at": expires_at,
+        })
+    if docs:
+        await db.digest_pending.insert_many(docs)
+
+
+async def send_daily_digests() -> None:
+    """Bundle each user's queued notifications into one email per user, then clear."""
+    pending = await db.digest_pending.find({}, {"_id": 0}).to_list(50000)
+    if not pending:
+        logger.info("[digest] nothing to send")
+        return
+    by_user: dict = {}
+    for e in pending:
+        by_user.setdefault(e["user_id"], []).append(e)
+    users = await db.users.find(
+        {"user_id": {"$in": list(by_user.keys())}},
+        {"_id": 0, "user_id": 1, "email": 1, "name": 1},
+    ).to_list(2000)
+    user_map = {u["user_id"]: u for u in users}
+
+    kind_label = {
+        "notice": "Notices",
+        "job_assigned": "New Jobs Assigned to You",
+        "job_milestone": "Progress Milestones",
+        "role_change": "Role Updates",
+    }
+
+    sent = 0
+    for uid, items in by_user.items():
+        user = user_map.get(uid)
+        if not user or not user.get("email") or user["email"].endswith("@dmp.local"):
+            continue
+        items.sort(key=lambda x: x.get("created_at", ""))
+        groups: dict = {}
+        for it in items:
+            groups.setdefault(it["kind"], []).append(it)
+        sections_html = ""
+        for kind, group_items in groups.items():
+            rows = "".join(
+                f'<li style="margin:0 0 10px 0"><strong style="color:#fff">{it["title"]}</strong>'
+                f'<br/><span style="color:#94a3b8;font-size:13px">{it.get("body","")}</span></li>'
+                for it in group_items
+            )
+            sections_html += (
+                f'<div style="margin:18px 0 4px 0;font-size:11px;letter-spacing:0.18em;'
+                f'text-transform:uppercase;color:#60a5fa;font-weight:700">'
+                f'{kind_label.get(kind, kind)} · {len(group_items)}</div>'
+                f'<ul style="list-style:none;padding-left:0;margin:6px 0 0 0">{rows}</ul>'
+            )
+        body_html = (
+            f'<p>Hi <strong>{user.get("name","")}</strong>,</p>'
+            f'<p>Here\'s what happened in DMP in the last 24 hours.</p>'
+            f"{sections_html}"
+        )
+        subject = f"DMP Daily Digest — {len(items)} update{'s' if len(items) != 1 else ''}"
+        await send_email([user["email"]], subject,
+                         _email_layout("Your daily DMP digest", body_html,
+                                       "Open DMP", os.environ.get("APP_URL", "") or "https://dmp.local"))
+        sent += 1
+    # Clear all processed entries (delete by user_ids we just handled)
+    await db.digest_pending.delete_many({"user_id": {"$in": list(by_user.keys())}})
+    logger.info(f"[digest] sent {sent} digest email(s); cleared {len(pending)} pending entries")
 
 # ====================== SEED DATA ======================
 DEMO_USERS = [
@@ -489,6 +564,9 @@ async def update_user(user_id: str, payload: UserUpdate, request: Request,
         await push_notifications([user_id], "role_change",
                                  f"Your role was updated to {update['role']}",
                                  f"Updated by {me.name}")
+        await queue_digest([user_id], "role_change",
+                           f"Your role was updated to {update['role']}",
+                           f"Updated by {me.name}")
     return {"ok": True}
 
 
@@ -532,19 +610,10 @@ async def create_job(payload: JobCreate, request: Request,
     await push_notifications([job.assigned_to], "job_assigned",
                              f"New job assigned: {job.title}",
                              f"Assigned by {me.name} · Priority: {job.priority}")
-    # Notify assignee
-    assignee = await db.users.find_one({"user_id": job.assigned_to}, {"_id": 0})
-    if assignee:
-        body = f"""<p>Hi <strong>{assignee.get('name','')}</strong>,</p>
-<p><strong>{me.name}</strong> has assigned you a new job in DMP:</p>
-<p style="background:#0b1020;border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:14px;margin:14px 0">
-<strong style="color:#fff">{job.title}</strong><br/>
-<span style="color:#94a3b8">Priority: {job.priority.upper()} · Due: {job.due_date or 'Not set'}</span><br/>
-{job.description or ''}
-</p>"""
-        asyncio.create_task(send_email([assignee.get("email")], f"New job assigned: {job.title}",
-                                       _email_layout("You have a new job", body, "Open DMP",
-                                                     os.environ.get("APP_URL", "") or "https://dmp.local")))
+    # Queue digest entry (sent in daily 09:00 UTC email)
+    await queue_digest([job.assigned_to], "job_assigned",
+                       f"New job: {job.title}",
+                       f"Assigned by {me.name} · Priority: {job.priority.upper()} · Due: {job.due_date or 'Not set'}")
     return job.model_dump()
 
 
@@ -581,6 +650,9 @@ async def update_job(job_id: str, payload: JobUpdate, request: Request,
             await push_notifications([job["assigned_by"]], "job_milestone",
                                      f"{m}% milestone — {job.get('title','')}",
                                      f"{me.name} pushed progress to {m}%")
+            await queue_digest([job["assigned_by"]], "job_milestone",
+                               f"{m}% milestone — {job.get('title','')}",
+                               f"{me.name} pushed progress to {m}%")
     return {"ok": True}
 
 
@@ -733,18 +805,10 @@ async def create_notice(payload: NoticeCreate, request: Request,
     user_ids = [u["user_id"] for u in all_users]
     await push_notifications(user_ids, "notice", f"New notice: {notice.title}",
                              f"Priority {notice.priority.upper()} · Posted by {me.name}")
-    # Email all users
-    users = await db.users.find({}, {"_id": 0, "email": 1, "name": 1}).to_list(1000)
-    recipients = [u.get("email") for u in users if u.get("email")]
-    body = f"""<p>A new notice has been posted in DMP:</p>
-<p style="background:#0b1020;border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:14px;margin:14px 0">
-<strong style="color:#fff">{notice.title}</strong><br/>
-<span style="color:#94a3b8">Priority: {notice.priority.upper()} · Posted by {me.name}</span>
-</p>
-<p style="white-space:pre-wrap">{notice.message}</p>"""
-    asyncio.create_task(send_email(recipients, f"[DMP Notice] {notice.title}",
-                                   _email_layout(notice.title, body, "View in DMP",
-                                                 os.environ.get("APP_URL", "") or "https://dmp.local")))
+    # Queue digest (replaces per-event email)
+    await queue_digest(user_ids, "notice",
+                       notice.title,
+                       f"Priority {notice.priority.upper()} · Posted by {me.name} · {notice.message[:140]}{'…' if len(notice.message) > 140 else ''}")
     return notice.model_dump()
 
 
@@ -970,12 +1034,39 @@ app.add_middleware(
 )
 
 
+scheduler = AsyncIOScheduler(timezone="UTC")
+
+
 @app.on_event("startup")
 async def on_startup():
     await seed_demo_data()
+    # TTL indexes — MongoDB auto-deletes when `expires_at` passes
+    try:
+        await db.notifications.create_index("expires_at", expireAfterSeconds=0, name="ttl_expires_at")
+        await db.audit_log.create_index("expires_at", expireAfterSeconds=0, name="ttl_expires_at")
+        await db.digest_pending.create_index("expires_at", expireAfterSeconds=0, name="ttl_expires_at")
+        logger.info("TTL indexes ensured (notifications/audit_log/digest_pending)")
+    except Exception as e:
+        logger.warning(f"TTL index creation skipped: {e}")
+    # Daily digest at 09:00 UTC
+    if not scheduler.running:
+        scheduler.add_job(
+            send_daily_digests,
+            CronTrigger(hour=9, minute=0, timezone="UTC"),
+            id="daily_digest",
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+        scheduler.start()
+        logger.info("APScheduler started — daily digest @ 09:00 UTC")
     logger.info("DMP backend ready")
 
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
+    try:
+        if scheduler.running:
+            scheduler.shutdown(wait=False)
+    except Exception:
+        pass
     client.close()

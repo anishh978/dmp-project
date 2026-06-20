@@ -1,0 +1,49 @@
+{
+  "summary": "Phase-5 DMP backend testing complete. Built /app/backend/tests/test_phase5_ttl_digest.py covering 25 cases — all GREEN. Full backend suite: 72/72 PASS (25 phase-5 + 20 phase-4 + 27 dmp_api). Verified: (a) TTL indexes 'ttl_expires_at' present on notifications/audit_log/digest_pending with expireAfterSeconds=0 (introspected via pymongo list_indexes); (b) expires_at field set on each newly-inserted doc — ~+90d for notifications, ~+365d for audit_log, ~+14d for digest_pending (tolerance ±24h); (c) APScheduler 'daily_digest' job registered at hour=9 minute=0 timezone=UTC (verified via backend logs 'APScheduler started — daily digest @ 09:00 UTC' AND static source check); (d) POST /api/notices enqueues N=user_count digest_pending entries (kind='notice') instead of immediate per-event email; (e) POST /api/jobs enqueues exactly ONE digest entry (kind='job_assigned') for the assignee only — assigner not queued; (f) PATCH /api/jobs progress crossing 25/50 by exec inserts a job_milestone digest entry for the HOD (assigner); (g) HOD self-update never queues a milestone for self; (h) PATCH /api/users role change inserts role_change digest for the target user; role-unchanged update does NOT enqueue (regression-protected); (i) server.send_daily_digests() correctly bundles entries per user, calls send_email once per user with a real address, AND clears the queue for ALL users — including @dmp.local recipients (queue is wiped without an email attempted); (j) push_notifications continues to fire in-app notifs (non_exec unread count incremented on notice); (k) /app/backend/server.py source verified — push_notifications() and audit() no longer contain Python-loop trim (no `count_documents` inside; old per-write trim removed); (l) No regression — /api/auth/me, /jobs, /notices, /notifications, /audit, /exports/jobs?format=csv all 200.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phase5_ttl_digest.py",
+    "/app/backend/tests/test_phase4_notifications_audit.py",
+    "/app/backend/tests/test_dmp_api.py",
+    "/app/test_reports/pytest/phase5_results.xml",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "(Refactor — carried over from iter-3/4) /app/backend/server.py is now ~1075 lines. Consider splitting routers (auth/jobs/notices/docs/assets/exports/notifications/audit) into modules and extracting email + push_notifications/audit/queue_digest/send_daily_digests helpers into utils.",
+    "(Optional QoL) Expose an admin-only manual trigger endpoint (e.g., POST /api/admin/run-digest) so QA can validate the digest end-to-end without waiting 24h. Currently send_daily_digests() can only be invoked from a Python REPL or the cron — testing in production requires waiting for 09:00 UTC.",
+    "(Minor deprecation) FastAPI on_event('startup'/'shutdown') is deprecated; migrate to lifespan handlers when convenient.",
+    "(Phase-4 test sync) Updated /app/backend/tests/test_phase4_notifications_audit.py::test_role_change_notifies_target_not_self to actually flip the role (executive ↔ non_executive) since Phase-5 added a value-comparison guard that suppresses notif when role is unchanged. Pre-existing test was idempotent and would have falsely failed against new behavior."
+  ],
+  "critical_code_review_comments": [
+    "queue_digest() correctly dedupes user_ids via a set and uses Motor insert_many in a single round-trip — good.",
+    "send_daily_digests() deletes ALL processed entries via $in on the by_user keys list. This correctly clears @dmp.local entries (continue skips the send but the delete still hits them). Good.",
+    "Milestone notification iterates (25,50,75,100) crossed and queues each via queue_digest — correct fix for the prior 'only highest milestone' issue flagged in iter-4. send_daily_digests then bundles them by kind for the recipient.",
+    "PATCH /api/users role-change comparison uses walrus operator and an awaited db.users.find_one inside a conditional — works but is hard to read. Consider extracting into a 2-line fetch+compare for clarity.",
+    "TTL index creation is wrapped in try/except and logged as warning if it fails (e.g., conflicting index spec). On a brand-new env this is fine; in CI/staging deploys with an existing differently-named index, the create_index call may silently no-op or warn. Idempotent because of the named index 'ttl_expires_at'.",
+    "send_daily_digests() loads up to 50000 pending docs in memory at once. For a small org (≤500 users) this is fine. At scale, batch by user.",
+    "scheduler.add_job uses misfire_grace_time=3600 — if the process is restarted across 09:00 UTC within an hour, it will still fire. Good.",
+    "send_email() filters out @dmp.local recipients (line 40) — so even if a stray demo user with @dmp.local were ever passed in via send_daily_digests' user_map (it isn't, due to the explicit check above), send_email would no-op. Defense in depth."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phase5_ttl_digest.py (NEW — 25 tests across 7 classes)",
+    "/app/backend/tests/test_phase4_notifications_audit.py (1 test updated: test_role_change_notifies_target_not_self — flip role instead of idempotent set, to match new Phase-5 'role-actually-changed' semantics)"
+  ],
+  "success_rate": {
+    "backend": "100% (72/72 — 25 phase-5 + 20 phase-4 + 27 dmp_api)",
+    "frontend": "N/A — frontend testing not in scope this iteration"
+  },
+  "test_credentials": "Demo logins via POST /api/auth/demo-login with role=admin|hod|executive|non_executive. See /app/memory/test_credentials.md.",
+  "seed_data_creation": "Tests use TEST_P5_ prefix and clean up in finally / autouse fixtures. TestSendDailyDigests seeds and removes a temp user 'TEST_P5_DIGEST_USER' with email h63595684@gmail.com (the only Resend test-mode address). Backend log will show '[email failed]' for that send because Resend rejects unverified test domains in our preview env — this is expected per the user's note and the queue still gets cleared, which IS the assertion.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend test files live at /app/backend/tests/test_dmp_api.py, test_phase4_notifications_audit.py, test_phase5_ttl_digest.py — run all with `pytest /app/backend/tests/`. Phase-5 tests use pymongo (sync) for DB introspection because pytest+motor across multiple asyncio.run loops triggers 'Event loop is closed'. The single async test (send_daily_digests) imports server and uses server.queue_digest/server.send_daily_digests inside one asyncio.run block. To check scheduler we read /var/log/supervisor/backend.*.log (importing `server` in-process doesn't run @app.on_event('startup'), so scheduler.get_jobs() would be empty in a unit-test context). For Phase-5, REACT_APP_BACKEND_URL is loaded from /app/frontend/.env via load_dotenv since backend/.env doesn't carry it.",
+  "rca of the issue": "No bugs in implementation. One pre-existing test (test_role_change_notifies_target_not_self in phase-4 suite) became stale after Phase-5 added a value-equality guard on role change; updated the test to genuinely flip the role and restore it, keeping the suite green and reflecting the new (correct) semantics."
+}
