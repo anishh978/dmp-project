@@ -1,0 +1,125 @@
+{
+  "theme": "Dark",
+  "archetype": "Archetype 5 (Luxury / Cinematic) tailored for Enterprise Government-Tech",
+  "global_rules": {
+    "spacing_philosophy": "Generous Spacing (p-6, p-8) within containers to balance high data density",
+    "border_radius": "Subtle roundness, max 8px (rounded-md to rounded-lg)",
+    "alignment": "Left-aligned for dense tabular data and inputs; strict optical alignment for icons",
+    "contrast": "Ensure all text against dark glass panels meets minimum 4.5:1 ratio"
+  },
+  "typography": {
+    "strategy": "The 'Soft Utility' + 'Swiss Brutalist' hybrid for maximum legibility and authority",
+    "headings": {
+      "font_family": "Manrope",
+      "import_url": "https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;800&display=swap",
+      "classes": "font-['Manrope'] font-bold tracking-tight text-white",
+      "h1": "text-4xl sm:text-5xl leading-tight",
+      "h2": "text-2xl sm:text-3xl leading-snug",
+      "h3": "text-xl sm:text-2xl leading-snug",
+      "h4": "text-lg sm:text-xl leading-snug"
+    },
+    "body": {
+      "font_family": "IBM Plex Sans",
+      "import_url": "https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap",
+      "classes": "font-['IBM_Plex_Sans'] text-slate-300 leading-relaxed text-base"
+    },
+    "labels": {
+      "classes": "uppercase text-[11px] sm:text-xs tracking-[0.2em] font-semibold text-slate-400"
+    }
+  },
+  "colors": {
+    "background": {
+      "base": "bg-[#080B14]", 
+      "layer": "bg-[#0B101E]"
+    },
+    "surface": {
+      "glass": "bg-slate-900/40 backdrop-blur-xl border border-white/10 shadow-[0_8px_32px_rgba(0,0,0,0.4)]",
+      "glass_hover": "hover:bg-slate-900/60 hover:border-white/20 transition-all duration-300",
+      "solid": "bg-slate-900 border border-white/5",
+      "active": "bg-slate-800 border-white/20"
+    },
+    "primary": {
+      "base": "bg-blue-600",
+      "hover": "hover:bg-blue-500",
+      "text": "text-white"
+    },
+    "text": {
+      "primary": "text-white",
+      "secondary": "text-slate-400",
+      "muted": "text-slate-500",
+      "accent": "text-blue-400"
+    },
+    "status": {
+      "success": "text-emerald-400 bg-emerald-400/10 border border-emerald-400/20",
+      "warning": "text-amber-400 bg-amber-400/10 border border-amber-400/20",
+      "danger": "text-rose-400 bg-rose-400/10 border border-rose-400/20",
+      "info": "text-cyan-400 bg-cyan-400/10 border border-cyan-400/20"
+    }
+  },
+  "layout_patterns": {
+    "grid": "Control Room Grid: grid-cols-1 md:grid-cols-4 lg:grid-cols-12 gap-6",
+    "sidebar": "Fixed w-64 h-screen border-r border-white/10 bg-[#080B14]/90 backdrop-blur-2xl flex flex-col",
+    "main_content": "ml-0 md:ml-64 min-h-screen bg-[#080B14] p-6 lg:p-10",
+    "cards": "Utilize glassmorphism classes, strictly avoiding solid generic gray backgrounds. Items must stretch to match row height (h-full)."
+  },
+  "components": {
+    "login_page": {
+      "layout": "Centered floating glass card over an immersive abstract dark technology background.",
+      "background_overlay": "absolute inset-0 bg-[#080B14]/80 backdrop-blur-[2px] z-0",
+      "card": "relative z-10 w-full max-w-md bg-slate-900/50 backdrop-blur-2xl border border-white/10 p-10 rounded-2xl shadow-2xl",
+      "logo_area": "text-left mb-8",
+      "google_btn": "bg-white text-slate-950 hover:bg-slate-200 flex items-center justify-center gap-3 w-full rounded-md p-3 font-semibold transition-transform active:scale-[0.98]",
+      "register_link": "text-sm text-slate-400 hover:text-white mt-6 block text-center transition-colors"
+    },
+    "dashboard": {
+      "sectional_highlights": "col-span-full md:col-span-3 lg:col-span-3 glassmorphism card p-6 flex flex-col justify-between",
+      "pending_jobs": "col-span-full lg:col-span-8 glassmorphism card p-6 tabular layout with dense row spacing",
+      "assets_consumption": "col-span-full lg:col-span-6 glassmorphism card p-6 for Recharts container",
+      "job_progress": "col-span-full lg:col-span-6 glassmorphism card p-6 utilizing animated percentage bars and a minimalist pie chart",
+      "circulars_formats": "col-span-full lg:col-span-4 glassmorphism card with compact list items separated by border-b border-white/5",
+      "upload_section": "col-span-full lg:col-span-4 border-2 border-dashed border-white/10 rounded-xl p-8 text-center hover:border-blue-500/50 hover:bg-blue-500/5 transition-all"
+    },
+    "shadcn_overrides": {
+      "button": "rounded-md font-semibold tracking-wide shadow-none transition-all",
+      "input": "bg-[#080B14]/50 border-white/10 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 text-white placeholder:text-slate-500 rounded-md",
+      "card": "bg-slate-900/40 backdrop-blur-xl border border-white/10 shadow-lg rounded-xl",
+      "table": "text-sm text-slate-300",
+      "table_header": "text-xs uppercase tracking-wider text-slate-400 border-b border-white/10 pb-3",
+      "table_row": "border-b border-white/5 hover:bg-white/[0.02] transition-colors"
+    }
+  },
+  "motion_interactions": {
+    "hover": "transition-all duration-300 ease-out",
+    "cards": "hover:border-white/20 hover:shadow-[0_8px_32px_rgba(37,99,235,0.1)]",
+    "buttons": "active:scale-[0.98]",
+    "lists": "staggered entrance animations for feed items (optional but recommended)"
+  },
+  "icons": {
+    "library": "@phosphor-icons/react",
+    "install_command": "yarn add @phosphor-icons/react",
+    "style": "Duotone weight for primary nav icons, Regular weight for dense tables"
+  },
+  "testing": {
+    "attributes": "CRITICAL: All interactive elements MUST include a data-testid attribute in kebab-case based on role. Examples: data-testid='login-google-btn', data-testid='nav-pending-jobs', data-testid='upload-file-btn'."
+  },
+  "media": {
+    "login_background": {
+      "url": "https://images.pexels.com/photos/10653941/pexels-photo-10653941.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Dynamic abstract photograph of blue light patterns with a dark backdrop, perfect for the login page base."
+    },
+    "dashboard_abstract": {
+      "url": "https://images.pexels.com/photos/27141307/pexels-photo-27141307.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Sleek futuristic digital interface, usable for hero states or empty state illustrations."
+    }
+  },
+  "instructions_to_main_agent": [
+    "Inject fonts via standard webfont links in the HTML head or global CSS (Manrope for headings, IBM Plex Sans for body).",
+    "Build the layouts strictly with raw HTML/Tailwind for structural elements (sections, grids). Do not over-rely on Shadcn Card if it restricts the bento-box grid sizing.",
+    "Implement the 'Crystal Glass' effect precisely: bg-slate-900/40, backdrop-blur-xl, and a sharp 1px border-white/10 to prevent muddiness.",
+    "Data Viz: Utilize Recharts for the Consumption Pattern and Job Progress Report. Override Recharts defaults to match the dark theme (transparent chart background, white/slate text, vibrant blue/emerald lines).",
+    "Authentication: Construct the Google Login UI. Only allow valid emails in logic. Pre-create the 4 requested demo accounts (Admin, HOD, 2 Employees) and mock their login flows based on UI selection or direct inputs.",
+    "Role-Based Access: Mock the conditional rendering. Employees see their specific tasks; HOD sees team progress; Admin has global edit capabilities.",
+    "Uploads: Implement the Base64 file string conversion mechanism in frontend logic to simulate MongoDB readiness.",
+    "Testing: Apply data-testid thoroughly across login forms, sidebar navigation links, and action buttons."
+  ]
+}
