@@ -425,13 +425,27 @@ async def update_user(user_id: str, payload: UserUpdate, request: Request,
 # ====================== JOBS ======================
 @api_router.get("/jobs")
 async def list_jobs(request: Request,
+                    q: Optional[str] = None,
+                    status: Optional[str] = None,
+                    page: int = 1,
+                    page_size: int = 50,
                     session_token: Optional[str] = Cookie(default=None),
                     authorization: Optional[str] = Header(default=None)):
     me = await get_current_user(request, session_token, authorization)
     # Admin & HOD see all; others see only their own
-    query = {} if me.role in ("admin", "hod") else {"assigned_to": me.user_id}
-    jobs = await db.jobs.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
-    return jobs
+    query: dict = {} if me.role in ("admin", "hod") else {"assigned_to": me.user_id}
+    if status:
+        query["status"] = status
+    if q:
+        regex = {"$regex": q, "$options": "i"}
+        query["$or"] = [{"title": regex}, {"description": regex}]
+    page = max(1, page)
+    page_size = max(1, min(200, page_size))
+    skip = (page - 1) * page_size
+    cursor = db.jobs.find(query, {"_id": 0}).sort("created_at", -1).skip(skip).limit(page_size)
+    items = await cursor.to_list(page_size)
+    total = await db.jobs.count_documents(query)
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 @api_router.post("/jobs")
@@ -529,11 +543,23 @@ async def delete_asset(asset_id: str, request: Request,
 # ====================== FILE DOCS (Circulars / Formats / Uploads) ======================
 @api_router.get("/docs")
 async def list_docs(kind: str, request: Request,
+                    q: Optional[str] = None,
+                    page: int = 1,
+                    page_size: int = 50,
                     session_token: Optional[str] = Cookie(default=None),
                     authorization: Optional[str] = Header(default=None)):
     await get_current_user(request, session_token, authorization)
-    docs = await db.file_docs.find({"kind": kind}, {"_id": 0, "file_base64": 0}).sort("created_at", -1).to_list(500)
-    return docs
+    query: dict = {"kind": kind}
+    if q:
+        regex = {"$regex": q, "$options": "i"}
+        query["$or"] = [{"title": regex}, {"description": regex}, {"file_name": regex}]
+    page = max(1, page)
+    page_size = max(1, min(200, page_size))
+    skip = (page - 1) * page_size
+    cursor = db.file_docs.find(query, {"_id": 0, "file_base64": 0}).sort("created_at", -1).skip(skip).limit(page_size)
+    items = await cursor.to_list(page_size)
+    total = await db.file_docs.count_documents(query)
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 @api_router.get("/docs/{doc_id}/download")
@@ -579,11 +605,23 @@ async def delete_doc(doc_id: str, request: Request,
 # ====================== NOTICES ======================
 @api_router.get("/notices")
 async def list_notices(request: Request,
+                       q: Optional[str] = None,
+                       page: int = 1,
+                       page_size: int = 50,
                        session_token: Optional[str] = Cookie(default=None),
                        authorization: Optional[str] = Header(default=None)):
     await get_current_user(request, session_token, authorization)
-    notices = await db.notices.find({}, {"_id": 0}).sort("created_at", -1).to_list(200)
-    return notices
+    query: dict = {}
+    if q:
+        regex = {"$regex": q, "$options": "i"}
+        query["$or"] = [{"title": regex}, {"message": regex}]
+    page = max(1, page)
+    page_size = max(1, min(200, page_size))
+    skip = (page - 1) * page_size
+    cursor = db.notices.find(query, {"_id": 0}).sort("created_at", -1).skip(skip).limit(page_size)
+    items = await cursor.to_list(page_size)
+    total = await db.notices.count_documents(query)
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 @api_router.post("/notices")
@@ -619,6 +657,108 @@ async def delete_notice(notice_id: str, request: Request,
         raise HTTPException(status_code=403, detail="Only admin can delete notices")
     await db.notices.delete_one({"notice_id": notice_id})
     return {"ok": True}
+
+
+# ====================== EXPORTS (CSV / PDF) ======================
+from fastapi.responses import StreamingResponse
+import csv
+import io
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+
+
+def _csv_response(rows: List[List[str]], filename: str) -> StreamingResponse:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    for r in rows:
+        writer.writerow(r)
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def _pdf_response(title: str, headers: List[str], rows: List[List[str]], filename: str) -> StreamingResponse:
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=24, rightMargin=24, topMargin=28, bottomMargin=24)
+    styles = getSampleStyleSheet()
+    story = [Paragraph(f"<b>DMP — {title}</b>", styles["Title"]),
+             Paragraph(f"Generated {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}", styles["Italic"]),
+             Spacer(1, 12)]
+    data = [headers] + rows
+    table = Table(data, repeatRows=1)
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#2563eb")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, 0), 10),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 8),
+        ("TOPPADDING", (0, 0), (-1, 0), 8),
+        ("BACKGROUND", (0, 1), (-1, -1), colors.HexColor("#f8fafc")),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
+        ("FONTSIZE", (0, 1), (-1, -1), 9),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.HexColor("#f8fafc"), colors.HexColor("#eef2f7")]),
+    ]))
+    story.append(table)
+    doc.build(story)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@api_router.get("/exports/jobs")
+async def export_jobs(format: Literal["csv", "pdf"], request: Request,
+                      session_token: Optional[str] = Cookie(default=None),
+                      authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    query = {} if me.role in ("admin", "hod") else {"assigned_to": me.user_id}
+    jobs = await db.jobs.find(query, {"_id": 0}).sort("created_at", -1).to_list(5000)
+    users = await db.users.find({}, {"_id": 0, "user_id": 1, "name": 1}).to_list(1000)
+    name_by_id = {u["user_id"]: u["name"] for u in users}
+    headers = ["Title", "Assignee", "Status", "Priority", "Progress %", "Due Date", "Created"]
+    rows = [[
+        j.get("title", ""),
+        name_by_id.get(j.get("assigned_to", ""), "—"),
+        j.get("status", ""),
+        j.get("priority", ""),
+        str(j.get("progress", 0)),
+        j.get("due_date") or "",
+        (j.get("created_at") or "")[:10],
+    ] for j in jobs]
+    if format == "csv":
+        return _csv_response([headers] + rows, "dmp_job_progress.csv")
+    return _pdf_response("Job Progress Report", headers, rows, "dmp_job_progress.pdf")
+
+
+@api_router.get("/exports/assets")
+async def export_assets(format: Literal["csv", "pdf"], request: Request,
+                        session_token: Optional[str] = Cookie(default=None),
+                        authorization: Optional[str] = Header(default=None)):
+    await get_current_user(request, session_token, authorization)
+    assets = await db.assets.find({}, {"_id": 0}).to_list(5000)
+    headers = ["Asset", "Category", "Total", "Consumed", "Remaining", "Unit", "Used %"]
+    rows = []
+    for a in assets:
+        total = float(a.get("total_quantity", 0) or 0)
+        consumed = float(a.get("consumed", 0) or 0)
+        remaining = max(total - consumed, 0)
+        pct = round((consumed / total) * 100, 1) if total else 0
+        rows.append([
+            a.get("name", ""), a.get("category", ""),
+            str(total), str(consumed), str(remaining),
+            a.get("unit", ""), str(pct),
+        ])
+    if format == "csv":
+        return _csv_response([headers] + rows, "dmp_assets_consumption.csv")
+    return _pdf_response("Assets · Consumption Pattern", headers, rows, "dmp_assets_consumption.pdf")
 
 
 # ====================== HIGHLIGHTS / KPIs ======================

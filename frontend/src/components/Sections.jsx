@@ -19,6 +19,68 @@ const Card = ({ children, className = "", ...rest }) => (
   <div className={`glass glass-hover rounded-xl p-6 ${className}`} {...rest}>{children}</div>
 );
 
+// ============== SHARED: Pagination + ExportButtons ==============
+function Pagination({ page, pageSize, total, onChange, testIdPrefix = "list" }) {
+  const totalPages = Math.max(1, Math.ceil((total || 0) / pageSize));
+  if (total <= pageSize) return null;
+  const from = (page - 1) * pageSize + 1;
+  const to = Math.min(page * pageSize, total);
+  return (
+    <div className="flex items-center justify-between px-6 py-3 border-t border-white/5 bg-white/[0.02]" data-testid={`${testIdPrefix}-pagination`}>
+      <div className="text-xs text-slate-400 font-mono-ui">
+        Showing <span className="text-white">{from}-{to}</span> of <span className="text-white">{total}</span>
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          onClick={() => onChange(page - 1)} disabled={page <= 1}
+          data-testid={`${testIdPrefix}-prev`}
+          className="px-3 py-1.5 text-xs rounded border border-white/10 text-slate-300 hover:border-blue-500/40 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition"
+        >← Prev</button>
+        <span className="text-xs text-slate-500 font-mono-ui">{page} / {totalPages}</span>
+        <button
+          onClick={() => onChange(page + 1)} disabled={page >= totalPages}
+          data-testid={`${testIdPrefix}-next`}
+          className="px-3 py-1.5 text-xs rounded border border-white/10 text-slate-300 hover:border-blue-500/40 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition"
+        >Next →</button>
+      </div>
+    </div>
+  );
+}
+
+function ExportButtons({ resource, testIdPrefix }) {
+  const exportFile = async (format) => {
+    try {
+      const res = await api.get(`/exports/${resource}`, { params: { format }, responseType: "blob" });
+      const blob = new Blob([res.data], { type: format === "csv" ? "text/csv" : "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `dmp_${resource}.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success(`Exported ${format.toUpperCase()}`);
+    } catch {
+      toast.error("Export failed");
+    }
+  };
+  return (
+    <div className="flex items-center gap-2">
+      <Button variant="outline" size="sm" onClick={() => exportFile("csv")}
+        data-testid={`${testIdPrefix}-export-csv`}
+        className="border-white/10 hover:border-emerald-500/40 hover:text-emerald-300">
+        <Download className="w-3.5 h-3.5 mr-1.5" />CSV
+      </Button>
+      <Button variant="outline" size="sm" onClick={() => exportFile("pdf")}
+        data-testid={`${testIdPrefix}-export-pdf`}
+        className="border-white/10 hover:border-rose-500/40 hover:text-rose-300">
+        <Download className="w-3.5 h-3.5 mr-1.5" />PDF
+      </Button>
+    </div>
+  );
+}
+
 const StatCard = ({ label, value, icon: Icon, accent = "blue", trend }) => (
   <Card data-testid={`stat-${label.toLowerCase().replace(/\s+/g, "-")}`}>
     <div className="flex items-start justify-between">
@@ -98,16 +160,32 @@ export function PendingJobs() {
   const [users, setUsers] = useState([]);
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const pageSize = 50;
   const canAssign = ["admin", "hod"].includes(user?.role);
   const [form, setForm] = useState({ title: "", description: "", assigned_to: "", priority: "medium", due_date: "" });
 
-  const load = async () => {
-    const [j, u] = await Promise.all([api.get("/jobs"), api.get("/users")]);
-    setJobs(j.data);
+  const load = async (opts = {}) => {
+    const q = opts.q ?? search;
+    const p = opts.page ?? page;
+    const [j, u] = await Promise.all([
+      api.get("/jobs", { params: { q: q || undefined, page: p, page_size: pageSize } }),
+      api.get("/users"),
+    ]);
+    setJobs(j.data.items || []);
+    setTotal(j.data.total || 0);
     setUsers(u.data);
   };
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load({ page: 1 }); /* eslint-disable-next-line */ }, []);
+  // Debounce search
+  useEffect(() => {
+    const t = setTimeout(() => { setPage(1); load({ q: search, page: 1 }); }, 300);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line
+  }, [search]);
 
+  const goPage = (p) => { setPage(p); load({ page: p }); };
   const userName = (id) => users.find((u) => u.user_id === id)?.name || "—";
 
   const submit = async () => {
@@ -209,17 +287,10 @@ export function PendingJobs() {
               </tr>
             </thead>
             <tbody>
-              {(() => {
-                const q = search.trim().toLowerCase();
-                const filtered = q ? jobs.filter((j) =>
-                  (j.title || "").toLowerCase().includes(q) ||
-                  (j.description || "").toLowerCase().includes(q) ||
-                  (userName(j.assigned_to) || "").toLowerCase().includes(q)
-                ) : jobs;
-                if (filtered.length === 0) {
-                  return <tr><td colSpan={6} className="text-center text-slate-500 py-10">{q ? "No jobs match your search" : "No jobs yet"}</td></tr>;
-                }
-                return filtered.map((j) => (
+              {jobs.length === 0 && (
+                <tr><td colSpan={6} className="text-center text-slate-500 py-10">{search ? "No jobs match your search" : "No jobs yet"}</td></tr>
+              )}
+              {jobs.map((j) => (
                 <tr key={j.job_id} className="border-b border-white/5 hover:bg-white/[0.02]" data-testid={`job-row-${j.job_id}`}>
                   <td className="px-6 py-4">
                     <div className="font-semibold text-white">{j.title}</div>
@@ -259,11 +330,11 @@ export function PendingJobs() {
                     </td>
                   )}
                 </tr>
-              ));
-              })()}
+              ))}
             </tbody>
           </table>
         </div>
+        <Pagination page={page} pageSize={pageSize} total={total} onChange={goPage} testIdPrefix="jobs" />
       </Card>
     </div>
   );
@@ -304,26 +375,29 @@ export function AssetsConsumption() {
           <h1 className="font-heading font-extrabold text-white text-3xl sm:text-4xl mt-2 tracking-tight">Assets · Consumption Pattern</h1>
           <p className="text-slate-400 text-sm mt-2">Track stock, depletion rate and re-order signals.</p>
         </div>
-        {canEdit && (
-          <Dialog open={open} onOpenChange={setOpen}>
-            <DialogTrigger asChild><Button className="bg-blue-600 hover:bg-blue-500" data-testid="new-asset-btn"><Plus className="w-4 h-4 mr-2" />Add Asset</Button></DialogTrigger>
-            <DialogContent className="bg-slate-900 border-white/10 text-white">
-              <DialogHeader><DialogTitle>New Asset</DialogTitle></DialogHeader>
-              <div className="space-y-3">
-                <div><Label>Name</Label><Input data-testid="asset-name-input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div><Label>Category</Label><Input value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} /></div>
-                  <div><Label>Unit</Label><Input value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} /></div>
+        <div className="flex items-center gap-3 flex-wrap">
+          <ExportButtons resource="assets" testIdPrefix="assets" />
+          {canEdit && (
+            <Dialog open={open} onOpenChange={setOpen}>
+              <DialogTrigger asChild><Button className="bg-blue-600 hover:bg-blue-500" data-testid="new-asset-btn"><Plus className="w-4 h-4 mr-2" />Add Asset</Button></DialogTrigger>
+              <DialogContent className="bg-slate-900 border-white/10 text-white">
+                <DialogHeader><DialogTitle>New Asset</DialogTitle></DialogHeader>
+                <div className="space-y-3">
+                  <div><Label>Name</Label><Input data-testid="asset-name-input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div><Label>Category</Label><Input value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} /></div>
+                    <div><Label>Unit</Label><Input value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} /></div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div><Label>Total Quantity</Label><Input type="number" value={form.total_quantity} onChange={(e) => setForm({ ...form, total_quantity: e.target.value })} /></div>
+                    <div><Label>Consumed</Label><Input type="number" value={form.consumed} onChange={(e) => setForm({ ...form, consumed: e.target.value })} /></div>
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div><Label>Total Quantity</Label><Input type="number" value={form.total_quantity} onChange={(e) => setForm({ ...form, total_quantity: e.target.value })} /></div>
-                  <div><Label>Consumed</Label><Input type="number" value={form.consumed} onChange={(e) => setForm({ ...form, consumed: e.target.value })} /></div>
-                </div>
-              </div>
-              <DialogFooter><Button onClick={submit} className="bg-blue-600 hover:bg-blue-500" data-testid="submit-asset-btn">Save</Button></DialogFooter>
-            </DialogContent>
-          </Dialog>
-        )}
+                <DialogFooter><Button onClick={submit} className="bg-blue-600 hover:bg-blue-500" data-testid="submit-asset-btn">Save</Button></DialogFooter>
+              </DialogContent>
+            </Dialog>
+          )}
+        </div>
       </div>
 
       <Card>
@@ -374,7 +448,10 @@ export function AssetsConsumption() {
 export function JobProgressReport() {
   const [jobs, setJobs] = useState([]);
   const [users, setUsers] = useState([]);
-  useEffect(() => { Promise.all([api.get("/jobs"), api.get("/users")]).then(([j, u]) => { setJobs(j.data); setUsers(u.data); }); }, []);
+  useEffect(() => {
+    Promise.all([api.get("/jobs", { params: { page: 1, page_size: 200 } }), api.get("/users")])
+      .then(([j, u]) => { setJobs(j.data.items || []); setUsers(u.data); });
+  }, []);
   const userName = (id) => users.find((u) => u.user_id === id)?.name || "—";
 
   const buckets = [0, 25, 50, 75, 100];
@@ -385,10 +462,13 @@ export function JobProgressReport() {
 
   return (
     <div className="space-y-6 fade-up">
-      <div>
-        <div className="label-up text-blue-400">Reports</div>
-        <h1 className="font-heading font-extrabold text-white text-3xl sm:text-4xl mt-2 tracking-tight">Job Progress Report</h1>
-        <p className="text-slate-400 text-sm mt-2">Percentage view & progress distribution across all jobs.</p>
+      <div className="flex items-end justify-between flex-wrap gap-4">
+        <div>
+          <div className="label-up text-blue-400">Reports</div>
+          <h1 className="font-heading font-extrabold text-white text-3xl sm:text-4xl mt-2 tracking-tight">Job Progress Report</h1>
+          <p className="text-slate-400 text-sm mt-2">Percentage view & progress distribution across all jobs.</p>
+        </div>
+        <ExportButtons resource="jobs" testIdPrefix="jobs" />
       </div>
 
       <Card>
@@ -432,12 +512,27 @@ function DocsSection({ kind, title, subtitle, accent = "blue" }) {
   const [docs, setDocs] = useState([]);
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const pageSize = 50;
   const [form, setForm] = useState({ title: "", description: "", file: null });
   const restricted = ["circular", "format"].includes(kind);
   const canPost = restricted ? ["admin", "hod"].includes(user?.role) : true;
 
-  const load = async () => { const { data } = await api.get("/docs", { params: { kind } }); setDocs(data); };
-  useEffect(() => { load(); }, [kind]);
+  const load = async (opts = {}) => {
+    const q = opts.q ?? search;
+    const p = opts.page ?? page;
+    const { data } = await api.get("/docs", { params: { kind, q: q || undefined, page: p, page_size: pageSize } });
+    setDocs(data.items || []);
+    setTotal(data.total || 0);
+  };
+  useEffect(() => { load({ page: 1 }); /* eslint-disable-next-line */ }, [kind]);
+  useEffect(() => {
+    const t = setTimeout(() => { setPage(1); load({ q: search, page: 1 }); }, 300);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line
+  }, [search]);
+  const goPage = (p) => { setPage(p); load({ page: p }); };
 
   const submit = async () => {
     if (!form.title || !form.file) { toast.error("Title and file required"); return; }
@@ -501,17 +596,10 @@ function DocsSection({ kind, title, subtitle, accent = "blue" }) {
       </Card>
 
       <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        {(() => {
-          const q = search.trim().toLowerCase();
-          const filtered = q ? docs.filter((d) =>
-            (d.title || "").toLowerCase().includes(q) ||
-            (d.file_name || "").toLowerCase().includes(q) ||
-            (d.description || "").toLowerCase().includes(q)
-          ) : docs;
-          if (filtered.length === 0) {
-            return <Card className="col-span-full text-center text-slate-500 py-12">{q ? "No documents match your search." : "No documents yet."}</Card>;
-          }
-          return filtered.map((d) => (
+        {docs.length === 0 && (
+          <Card className="col-span-full text-center text-slate-500 py-12">{search ? "No documents match your search." : "No documents yet."}</Card>
+        )}
+        {docs.map((d) => (
           <Card key={d.doc_id} data-testid={`doc-card-${d.doc_id}`}>
             <div className="flex items-start gap-3">
               <div className={`w-10 h-10 rounded-md bg-${accent}-500/10 border border-${accent}-500/20 flex items-center justify-center`}>
@@ -531,9 +619,13 @@ function DocsSection({ kind, title, subtitle, accent = "blue" }) {
               )}
             </div>
           </Card>
-        ));
-        })()}
+        ))}
       </div>
+      {total > pageSize && (
+        <Card className="p-0">
+          <Pagination page={page} pageSize={pageSize} total={total} onChange={goPage} testIdPrefix={`${kind}`} />
+        </Card>
+      )}
     </div>
   );
 }
@@ -547,11 +639,27 @@ export function Notices() {
   const { user } = useAuth();
   const [notices, setNotices] = useState([]);
   const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const pageSize = 50;
   const [form, setForm] = useState({ title: "", message: "", priority: "medium" });
   const canPost = ["admin", "hod"].includes(user?.role);
 
-  const load = async () => { const { data } = await api.get("/notices"); setNotices(data); };
-  useEffect(() => { load(); }, []);
+  const load = async (opts = {}) => {
+    const q = opts.q ?? search;
+    const p = opts.page ?? page;
+    const { data } = await api.get("/notices", { params: { q: q || undefined, page: p, page_size: pageSize } });
+    setNotices(data.items || []);
+    setTotal(data.total || 0);
+  };
+  useEffect(() => { load({ page: 1 }); /* eslint-disable-next-line */ }, []);
+  useEffect(() => {
+    const t = setTimeout(() => { setPage(1); load({ q: search, page: 1 }); }, 300);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line
+  }, [search]);
+  const goPage = (p) => { setPage(p); load({ page: p }); };
 
   const submit = async () => {
     if (!form.title || !form.message) { toast.error("Title & message required"); return; }
@@ -596,8 +704,21 @@ export function Notices() {
         )}
       </div>
 
+      <Card className="p-4">
+        <div className="flex items-center gap-3">
+          <Search className="w-4 h-4 text-slate-500" />
+          <input
+            type="text" value={search} onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search notices by title or message…"
+            data-testid="notices-search-input"
+            className="flex-1 bg-transparent text-sm text-white placeholder:text-slate-500 outline-none"
+          />
+          {search && (<button onClick={() => setSearch("")} className="text-xs text-slate-500 hover:text-white" data-testid="notices-search-clear">Clear</button>)}
+        </div>
+      </Card>
+
       <div className="space-y-3">
-        {notices.length === 0 && <Card className="text-center text-slate-500 py-12">No notices yet.</Card>}
+        {notices.length === 0 && <Card className="text-center text-slate-500 py-12">{search ? "No notices match your search." : "No notices yet."}</Card>}
         {notices.map((n) => (
           <Card key={n.notice_id} data-testid={`notice-${n.notice_id}`} className={`border-l-4 ${
             n.priority === "high" ? "border-l-rose-500" :
@@ -624,6 +745,11 @@ export function Notices() {
           </Card>
         ))}
       </div>
+      {total > pageSize && (
+        <Card className="p-0">
+          <Pagination page={page} pageSize={pageSize} total={total} onChange={goPage} testIdPrefix="notices" />
+        </Card>
+      )}
     </div>
   );
 }
