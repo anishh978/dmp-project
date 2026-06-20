@@ -46,6 +46,10 @@ User roles (from image):
 - **Search filters**: text-search bars on Pending Jobs and on Circulars / Formats / Uploads.
 - **Email notifications** (Resend): backend hooks fire on new notice (to all users) and on new job assignment (to assignee). Gracefully no-ops if `RESEND_API_KEY` is empty. **User action required**: add a `re_...` key from https://resend.com Dashboard → API Keys to `/app/backend/.env` as `RESEND_API_KEY=re_xxx` and restart backend.
 
+## Phase 4 add-ons (2026-02)
+- **In-app notification bell** (top-right of dashboard): polls every 30s, unread count badge, type-coded icons, time-ago labels, mark-all-read + click-to-mark-single. Triggers: new notice (→ all users), new job assigned (→ assignee), each crossed milestone 25/50/75/100% (→ assigner, only if updater ≠ assigner), role changes (→ target user).
+- **Audit log** (Admin + HOD only): records create/update/delete for jobs, notices, assets, docs, users. Searchable + filterable by resource, server-paginated, auto-trimmed to last 500 entries.
+
 ## Backlog (P0/P1/P2 — not yet built)
 - **P1**: Profile edit screen for users (name/picture).
 - **P1**: Filtering & search across jobs, assets, docs, notices.

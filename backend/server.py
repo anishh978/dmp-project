@@ -482,7 +482,7 @@ async def update_user(user_id: str, payload: UserUpdate, request: Request,
         raise HTTPException(status_code=403, detail="Only admin can change role")
     if not update:
         return {"ok": True}
-    role_changed = "role" in update
+    role_changed = "role" in update and update["role"] != (existing.get("role") if (existing := await db.users.find_one({"user_id": user_id}, {"_id": 0, "role": 1})) else None)
     await db.users.update_one({"user_id": user_id}, {"$set": update})
     await audit(me, "update", "user", user_id, f"Updated {', '.join(update.keys())}")
     if role_changed and user_id != me.user_id:
@@ -560,7 +560,7 @@ async def update_job(job_id: str, payload: JobUpdate, request: Request,
     if me.role not in ("admin", "hod") and not is_assignee:
         raise HTTPException(status_code=403, detail="Forbidden")
     update = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
-    milestone_hit = None
+    milestones_hit: List[int] = []
     if "progress" in update:
         p = max(0, min(100, int(update["progress"])))
         update["progress"] = p
@@ -568,18 +568,19 @@ async def update_job(job_id: str, payload: JobUpdate, request: Request,
             update["status"] = "completed"
         elif p > 0 and "status" not in update:
             update["status"] = "in_progress"
-        # detect milestone (25/50/75/100)
+        # detect each milestone (25/50/75/100) crossed
         old_p = int(job.get("progress", 0) or 0)
         for m in (25, 50, 75, 100):
             if old_p < m <= p:
-                milestone_hit = m
+                milestones_hit.append(m)
     await db.jobs.update_one({"job_id": job_id}, {"$set": update})
     await audit(me, "update", "job", job_id, f"Updated '{job.get('title','')}' ({', '.join(update.keys())})")
-    # Notify assigner on milestones
-    if milestone_hit and job.get("assigned_by") and job["assigned_by"] != me.user_id:
-        await push_notifications([job["assigned_by"]], "job_milestone",
-                                 f"{milestone_hit}% milestone — {job.get('title','')}",
-                                 f"{me.name} pushed progress to {milestone_hit}%")
+    # Notify assigner on each milestone crossed
+    if milestones_hit and job.get("assigned_by") and job["assigned_by"] != me.user_id:
+        for m in milestones_hit:
+            await push_notifications([job["assigned_by"]], "job_milestone",
+                                     f"{m}% milestone — {job.get('title','')}",
+                                     f"{me.name} pushed progress to {m}%")
     return {"ok": True}
 
 

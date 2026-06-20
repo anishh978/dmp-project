@@ -28,7 +28,7 @@ export default function App() {
     <BrowserRouter>
       <AuthProvider>
         <AppRouter />
-        <Toaster theme="dark" position="top-right" />
+        <Toaster theme="dark" position="bottom-right" />
       </AuthProvider>
     </BrowserRouter>
   );
