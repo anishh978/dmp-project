@@ -1,7 +1,12 @@
-import React from "react";
-import { LayoutGrid, Activity, Briefcase, Boxes, BarChart3, FileText, FolderOpen, Bell, Upload, Users, LogOut } from "lucide-react";
+import React, { useState } from "react";
+import { LayoutGrid, Activity, Briefcase, Boxes, BarChart3, FileText, FolderOpen, Bell, Upload, Users, LogOut, UserCog } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
-import { ROLES } from "@/lib/api";
+import { ROLES, api } from "@/lib/api";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { toast } from "sonner";
 
 const NAV = [
   { id: "highlights", label: "Sectional Highlights", icon: Activity },
@@ -15,8 +20,20 @@ const NAV = [
 ];
 
 export default function Sidebar({ active, onChange }) {
-  const { user, logout } = useAuth();
+  const { user, logout, checkAuth } = useAuth();
   const isAdmin = user?.role === "admin";
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [nameInput, setNameInput] = useState(user?.name || "");
+
+  const saveProfile = async () => {
+    if (!nameInput.trim()) { toast.error("Name cannot be empty"); return; }
+    try {
+      await api.patch(`/users/${user.user_id}`, { name: nameInput.trim() });
+      await checkAuth();
+      toast.success("Profile updated");
+      setProfileOpen(false);
+    } catch { toast.error("Failed to update profile"); }
+  };
 
   return (
     <aside className="fixed top-0 left-0 h-screen w-64 border-r border-white/10 bg-[#080B14]/90 backdrop-blur-2xl flex flex-col z-30">
@@ -83,6 +100,13 @@ export default function Sidebar({ active, onChange }) {
             </div>
           </div>
           <button
+            onClick={() => { setNameInput(user.name); setProfileOpen(true); }}
+            data-testid="edit-profile-btn"
+            className="w-full mb-2 flex items-center justify-center gap-2 text-xs text-slate-400 hover:text-blue-400 transition py-2 border border-white/10 rounded-md hover:border-blue-500/30"
+          >
+            <UserCog className="w-3.5 h-3.5" /> Edit profile
+          </button>
+          <button
             onClick={logout}
             data-testid="logout-btn"
             className="w-full flex items-center justify-center gap-2 text-xs text-slate-400 hover:text-rose-400 transition py-2 border border-white/10 rounded-md hover:border-rose-500/30"
@@ -91,6 +115,29 @@ export default function Sidebar({ active, onChange }) {
           </button>
         </div>
       )}
+
+      <Dialog open={profileOpen} onOpenChange={setProfileOpen}>
+        <DialogContent className="bg-slate-900 border-white/10 text-white">
+          <DialogHeader><DialogTitle className="font-heading">Edit profile</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div className="flex items-center gap-3">
+              <img src={user?.picture || `https://api.dicebear.com/7.x/initials/svg?seed=${nameInput || user?.name}`} alt="" className="w-12 h-12 rounded-md border border-white/10" />
+              <div className="text-xs text-slate-400">Avatar auto-generated from your name initials.</div>
+            </div>
+            <div>
+              <Label>Display Name</Label>
+              <Input data-testid="profile-name-input" value={nameInput} onChange={(e) => setNameInput(e.target.value)} placeholder="Your name" />
+            </div>
+            <div>
+              <Label>Email</Label>
+              <Input value={user?.email || ""} disabled />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button onClick={saveProfile} data-testid="save-profile-btn" className="bg-blue-600 hover:bg-blue-500">Save</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </aside>
   );
 }

@@ -5,7 +5,9 @@ from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 import uuid
+import asyncio
 import httpx
+import resend
 from pathlib import Path
 from pydantic import BaseModel, Field, EmailStr
 from typing import Optional, List, Literal
@@ -23,6 +25,45 @@ api_router = APIRouter(prefix="/api")
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
+
+# ====================== EMAIL (Resend) ======================
+RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "").strip()
+SENDER_EMAIL = os.environ.get("SENDER_EMAIL", "onboarding@resend.dev").strip()
+if RESEND_API_KEY:
+    resend.api_key = RESEND_API_KEY
+
+
+async def send_email(recipients: List[str], subject: str, html: str) -> dict:
+    """Fire-and-forget email via Resend. Gracefully no-ops if no API key."""
+    recipients = [r for r in recipients if r and "@" in r and not r.endswith("@dmp.local")]
+    if not recipients:
+        return {"skipped": True, "reason": "no valid recipients"}
+    if not RESEND_API_KEY:
+        logger.info(f"[email skipped — no RESEND_API_KEY] to={recipients} subject={subject!r}")
+        return {"skipped": True, "reason": "RESEND_API_KEY not configured"}
+    try:
+        params = {"from": SENDER_EMAIL, "to": recipients, "subject": subject, "html": html}
+        result = await asyncio.to_thread(resend.Emails.send, params)
+        logger.info(f"[email sent] to={recipients} id={result.get('id') if isinstance(result, dict) else result}")
+        return {"ok": True, "result": result}
+    except Exception as e:
+        logger.error(f"[email failed] {e}")
+        return {"ok": False, "error": str(e)}
+
+
+def _email_layout(title: str, body_html: str, cta_label: Optional[str] = None, cta_url: Optional[str] = None) -> str:
+    cta_block = ""
+    if cta_label and cta_url:
+        cta_block = f'<tr><td style="padding:24px 0 0 0"><a href="{cta_url}" style="display:inline-block;background:#2563eb;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:600;font-family:Arial,sans-serif">{cta_label}</a></td></tr>'
+    return f"""<table width="100%" cellpadding="0" cellspacing="0" style="background:#0b1020;padding:32px 0;font-family:Arial,sans-serif;color:#e2e8f0">
+<tr><td align="center">
+<table width="560" cellpadding="0" cellspacing="0" style="background:#101936;border:1px solid rgba(255,255,255,0.08);border-radius:14px;padding:28px">
+<tr><td style="font-size:11px;letter-spacing:0.2em;color:#60a5fa;text-transform:uppercase;font-weight:700">DMP · Department Portal</td></tr>
+<tr><td style="font-size:22px;font-weight:800;color:#fff;padding:10px 0 14px 0;line-height:1.25">{title}</td></tr>
+<tr><td style="font-size:14px;line-height:1.6;color:#cbd5e1">{body_html}</td></tr>
+{cta_block}
+<tr><td style="font-size:11px;color:#64748b;padding-top:28px;border-top:1px solid rgba(255,255,255,0.06);margin-top:24px">You're receiving this because you have an active DMP account.</td></tr>
+</table></td></tr></table>"""
 
 # ====================== MODELS ======================
 Role = Literal["admin", "hod", "executive", "non_executive"]
@@ -402,6 +443,19 @@ async def create_job(payload: JobCreate, request: Request,
         raise HTTPException(status_code=403, detail="Only Admin/HOD can assign jobs")
     job = Job(**payload.model_dump(), assigned_by=me.user_id)
     await db.jobs.insert_one(_serialize(job.model_dump()))
+    # Notify assignee
+    assignee = await db.users.find_one({"user_id": job.assigned_to}, {"_id": 0})
+    if assignee:
+        body = f"""<p>Hi <strong>{assignee.get('name','')}</strong>,</p>
+<p><strong>{me.name}</strong> has assigned you a new job in DMP:</p>
+<p style="background:#0b1020;border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:14px;margin:14px 0">
+<strong style="color:#fff">{job.title}</strong><br/>
+<span style="color:#94a3b8">Priority: {job.priority.upper()} · Due: {job.due_date or 'Not set'}</span><br/>
+{job.description or ''}
+</p>"""
+        asyncio.create_task(send_email([assignee.get("email")], f"New job assigned: {job.title}",
+                                       _email_layout("You have a new job", body, "Open DMP",
+                                                     os.environ.get("APP_URL", "") or "https://dmp.local")))
     return job.model_dump()
 
 
@@ -541,6 +595,18 @@ async def create_notice(payload: NoticeCreate, request: Request,
         raise HTTPException(status_code=403, detail="Forbidden")
     notice = Notice(**payload.model_dump(), created_by=me.user_id, created_by_name=me.name)
     await db.notices.insert_one(_serialize(notice.model_dump()))
+    # Email all users
+    users = await db.users.find({}, {"_id": 0, "email": 1, "name": 1}).to_list(1000)
+    recipients = [u.get("email") for u in users if u.get("email")]
+    body = f"""<p>A new notice has been posted in DMP:</p>
+<p style="background:#0b1020;border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:14px;margin:14px 0">
+<strong style="color:#fff">{notice.title}</strong><br/>
+<span style="color:#94a3b8">Priority: {notice.priority.upper()} · Posted by {me.name}</span>
+</p>
+<p style="white-space:pre-wrap">{notice.message}</p>"""
+    asyncio.create_task(send_email(recipients, f"[DMP Notice] {notice.title}",
+                                   _email_layout(notice.title, body, "View in DMP",
+                                                 os.environ.get("APP_URL", "") or "https://dmp.local")))
     return notice.model_dump()
 
 

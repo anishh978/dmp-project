@@ -268,3 +268,56 @@ class TestUsers:
         r = requests.patch(f"{API}/users/demo_exec", json={"role": "non_executive"},
                            headers=H(hod["session_token"]), timeout=20)
         assert r.status_code == 403
+
+
+# ------------------------ PHASE 2: PROFILE EDIT ------------------------
+class TestProfileEdit:
+    def test_self_can_update_own_name(self, executive, admin):
+        # Save current name
+        me = requests.get(f"{API}/auth/me", headers=H(executive["session_token"]), timeout=20).json()
+        original = me["name"]
+        new_name = "TEST_NewExecName"
+        r = requests.patch(f"{API}/users/demo_exec", json={"name": new_name},
+                           headers=H(executive["session_token"]), timeout=20)
+        assert r.status_code == 200, r.text
+        # verify persisted
+        users = requests.get(f"{API}/users", headers=H(admin["session_token"]), timeout=20).json()
+        fetched = [u for u in users if u["user_id"] == "demo_exec"][0]
+        assert fetched["name"] == new_name
+        # Revert
+        requests.patch(f"{API}/users/demo_exec", json={"name": original},
+                       headers=H(admin["session_token"]), timeout=20)
+
+    def test_non_admin_cannot_edit_other(self, executive):
+        r = requests.patch(f"{API}/users/demo_emp", json={"name": "TEST_Hack"},
+                           headers=H(executive["session_token"]), timeout=20)
+        assert r.status_code == 403
+
+    def test_non_admin_cannot_set_role_on_self(self, executive):
+        r = requests.patch(f"{API}/users/demo_exec", json={"role": "admin"},
+                           headers=H(executive["session_token"]), timeout=20)
+        assert r.status_code == 403
+
+
+# ------------------ PHASE 2: NO RESEND KEY DOES NOT BREAK CREATE ------------------
+class TestNoResendKeyFlow:
+    def test_create_job_works_without_resend(self, admin):
+        payload = {"title": "TEST_NoResendJob", "description": "no email cfg",
+                   "assigned_to": "demo_exec", "priority": "medium"}
+        r = requests.post(f"{API}/jobs", json=payload, headers=H(admin["session_token"]), timeout=20)
+        assert r.status_code == 200, r.text
+        job_id = r.json()["job_id"]
+        # Confirm in list
+        jobs = requests.get(f"{API}/jobs", headers=H(admin["session_token"]), timeout=20).json()
+        assert any(j["job_id"] == job_id for j in jobs)
+        requests.delete(f"{API}/jobs/{job_id}", headers=H(admin["session_token"]), timeout=20)
+
+    def test_create_notice_works_without_resend(self, admin):
+        r = requests.post(f"{API}/notices",
+                          json={"title": "TEST_NoResendNotice", "message": "ok", "priority": "low"},
+                          headers=H(admin["session_token"]), timeout=20)
+        assert r.status_code == 200, r.text
+        nid = r.json()["notice_id"]
+        notices = requests.get(f"{API}/notices", headers=H(admin["session_token"]), timeout=20).json()
+        assert any(n["notice_id"] == nid for n in notices)
+        requests.delete(f"{API}/notices/{nid}", headers=H(admin["session_token"]), timeout=20)

@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend, CartesianGrid } from "recharts";
-import { Plus, Download, Trash2, FileText, Bell, AlertTriangle, CheckCircle2, Clock, TrendingUp, Briefcase, Users as UsersIcon, Package } from "lucide-react";
+import { Plus, Download, Trash2, FileText, Bell, AlertTriangle, CheckCircle2, Clock, TrendingUp, Briefcase, Users as UsersIcon, Package, Search } from "lucide-react";
 import { toast } from "sonner";
 
 const COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#06b6d4"];
@@ -97,6 +97,7 @@ export function PendingJobs() {
   const [jobs, setJobs] = useState([]);
   const [users, setUsers] = useState([]);
   const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
   const canAssign = ["admin", "hod"].includes(user?.role);
   const [form, setForm] = useState({ title: "", description: "", assigned_to: "", priority: "medium", due_date: "" });
 
@@ -177,6 +178,23 @@ export function PendingJobs() {
         )}
       </div>
 
+      <Card className="p-4">
+        <div className="flex items-center gap-3">
+          <Search className="w-4 h-4 text-slate-500" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search jobs by title, description or assignee…"
+            data-testid="jobs-search-input"
+            className="flex-1 bg-transparent text-sm text-white placeholder:text-slate-500 outline-none"
+          />
+          {search && (
+            <button onClick={() => setSearch("")} className="text-xs text-slate-500 hover:text-white" data-testid="jobs-search-clear">Clear</button>
+          )}
+        </div>
+      </Card>
+
       <Card className="p-0 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -191,8 +209,17 @@ export function PendingJobs() {
               </tr>
             </thead>
             <tbody>
-              {jobs.length === 0 && <tr><td colSpan={6} className="text-center text-slate-500 py-10">No jobs yet</td></tr>}
-              {jobs.map((j) => (
+              {(() => {
+                const q = search.trim().toLowerCase();
+                const filtered = q ? jobs.filter((j) =>
+                  (j.title || "").toLowerCase().includes(q) ||
+                  (j.description || "").toLowerCase().includes(q) ||
+                  (userName(j.assigned_to) || "").toLowerCase().includes(q)
+                ) : jobs;
+                if (filtered.length === 0) {
+                  return <tr><td colSpan={6} className="text-center text-slate-500 py-10">{q ? "No jobs match your search" : "No jobs yet"}</td></tr>;
+                }
+                return filtered.map((j) => (
                 <tr key={j.job_id} className="border-b border-white/5 hover:bg-white/[0.02]" data-testid={`job-row-${j.job_id}`}>
                   <td className="px-6 py-4">
                     <div className="font-semibold text-white">{j.title}</div>
@@ -232,7 +259,8 @@ export function PendingJobs() {
                     </td>
                   )}
                 </tr>
-              ))}
+              ));
+              })()}
             </tbody>
           </table>
         </div>
@@ -403,6 +431,7 @@ function DocsSection({ kind, title, subtitle, accent = "blue" }) {
   const { user } = useAuth();
   const [docs, setDocs] = useState([]);
   const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
   const [form, setForm] = useState({ title: "", description: "", file: null });
   const restricted = ["circular", "format"].includes(kind);
   const canPost = restricted ? ["admin", "hod"].includes(user?.role) : true;
@@ -454,9 +483,35 @@ function DocsSection({ kind, title, subtitle, accent = "blue" }) {
         )}
       </div>
 
+      <Card className="p-4">
+        <div className="flex items-center gap-3">
+          <Search className="w-4 h-4 text-slate-500" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={`Search ${title.toLowerCase()} by title or file name…`}
+            data-testid={`${kind}-search-input`}
+            className="flex-1 bg-transparent text-sm text-white placeholder:text-slate-500 outline-none"
+          />
+          {search && (
+            <button onClick={() => setSearch("")} className="text-xs text-slate-500 hover:text-white" data-testid={`${kind}-search-clear`}>Clear</button>
+          )}
+        </div>
+      </Card>
+
       <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        {docs.length === 0 && <Card className="col-span-full text-center text-slate-500 py-12">No documents yet.</Card>}
-        {docs.map((d) => (
+        {(() => {
+          const q = search.trim().toLowerCase();
+          const filtered = q ? docs.filter((d) =>
+            (d.title || "").toLowerCase().includes(q) ||
+            (d.file_name || "").toLowerCase().includes(q) ||
+            (d.description || "").toLowerCase().includes(q)
+          ) : docs;
+          if (filtered.length === 0) {
+            return <Card className="col-span-full text-center text-slate-500 py-12">{q ? "No documents match your search." : "No documents yet."}</Card>;
+          }
+          return filtered.map((d) => (
           <Card key={d.doc_id} data-testid={`doc-card-${d.doc_id}`}>
             <div className="flex items-start gap-3">
               <div className={`w-10 h-10 rounded-md bg-${accent}-500/10 border border-${accent}-500/20 flex items-center justify-center`}>
@@ -476,7 +531,8 @@ function DocsSection({ kind, title, subtitle, accent = "blue" }) {
               )}
             </div>
           </Card>
-        ))}
+        ));
+        })()}
       </div>
     </div>
   );
