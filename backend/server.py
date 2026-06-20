@@ -1,72 +1,590 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException, Request, Response, Cookie, Header
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
-from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
 import uuid
-from datetime import datetime, timezone
-
+import httpx
+from pathlib import Path
+from pydantic import BaseModel, Field, EmailStr
+from typing import Optional, List, Literal
+from datetime import datetime, timezone, timedelta
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
-app = FastAPI()
-
-# Create a router with the /api prefix
+app = FastAPI(title="DMP - Department Management Portal")
 api_router = APIRouter(prefix="/api")
 
+logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO)
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+# ====================== MODELS ======================
+Role = Literal["admin", "hod", "executive", "non_executive"]
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class User(BaseModel):
+    user_id: str
+    email: str
+    name: str
+    picture: Optional[str] = None
+    role: Role = "non_executive"
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-# Add your routes to the router instead of directly to app
+class UserUpdate(BaseModel):
+    name: Optional[str] = None
+    role: Optional[Role] = None
+    picture: Optional[str] = None
+
+class Job(BaseModel):
+    job_id: str = Field(default_factory=lambda: f"job_{uuid.uuid4().hex[:10]}")
+    title: str
+    description: str = ""
+    assigned_to: str  # user_id
+    assigned_by: str  # user_id
+    status: Literal["pending", "in_progress", "completed"] = "pending"
+    progress: int = 0
+    priority: Literal["low", "medium", "high"] = "medium"
+    due_date: Optional[str] = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class JobCreate(BaseModel):
+    title: str
+    description: str = ""
+    assigned_to: str
+    priority: Literal["low", "medium", "high"] = "medium"
+    due_date: Optional[str] = None
+
+class JobUpdate(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    status: Optional[Literal["pending", "in_progress", "completed"]] = None
+    progress: Optional[int] = None
+    priority: Optional[Literal["low", "medium", "high"]] = None
+    due_date: Optional[str] = None
+
+class Asset(BaseModel):
+    asset_id: str = Field(default_factory=lambda: f"ast_{uuid.uuid4().hex[:10]}")
+    name: str
+    category: str = "General"
+    total_quantity: float
+    consumed: float = 0
+    unit: str = "units"
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class AssetCreate(BaseModel):
+    name: str
+    category: str = "General"
+    total_quantity: float
+    consumed: float = 0
+    unit: str = "units"
+
+class FileDoc(BaseModel):
+    doc_id: str = Field(default_factory=lambda: f"doc_{uuid.uuid4().hex[:10]}")
+    kind: Literal["circular", "format", "upload"]
+    title: str
+    description: str = ""
+    file_base64: str
+    file_name: str
+    file_type: str
+    uploaded_by: str
+    uploaded_by_name: str = ""
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class FileDocCreate(BaseModel):
+    kind: Literal["circular", "format", "upload"]
+    title: str
+    description: str = ""
+    file_base64: str
+    file_name: str
+    file_type: str
+
+class Notice(BaseModel):
+    notice_id: str = Field(default_factory=lambda: f"not_{uuid.uuid4().hex[:10]}")
+    title: str
+    message: str
+    priority: Literal["low", "medium", "high"] = "medium"
+    created_by: str
+    created_by_name: str = ""
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class NoticeCreate(BaseModel):
+    title: str
+    message: str
+    priority: Literal["low", "medium", "high"] = "medium"
+
+class DemoLoginRequest(BaseModel):
+    role: Role
+
+# ====================== AUTH HELPERS ======================
+def _now():
+    return datetime.now(timezone.utc)
+
+async def get_current_user(
+    request: Request,
+    session_token: Optional[str] = Cookie(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> User:
+    token = session_token
+    if not token and authorization:
+        if authorization.lower().startswith("bearer "):
+            token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    sess = await db.user_sessions.find_one({"session_token": token}, {"_id": 0})
+    if not sess:
+        raise HTTPException(status_code=401, detail="Invalid session")
+
+    expires_at = sess.get("expires_at")
+    if isinstance(expires_at, str):
+        expires_at = datetime.fromisoformat(expires_at)
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < _now():
+        raise HTTPException(status_code=401, detail="Session expired")
+
+    user_doc = await db.users.find_one({"user_id": sess["user_id"]}, {"_id": 0})
+    if not user_doc:
+        raise HTTPException(status_code=401, detail="User not found")
+    if isinstance(user_doc.get("created_at"), str):
+        user_doc["created_at"] = datetime.fromisoformat(user_doc["created_at"])
+    return User(**user_doc)
+
+def _serialize(doc: dict) -> dict:
+    out = {}
+    for k, v in doc.items():
+        if isinstance(v, datetime):
+            out[k] = v.isoformat()
+        else:
+            out[k] = v
+    return out
+
+# ====================== SEED DATA ======================
+DEMO_USERS = [
+    {"user_id": "demo_admin", "email": "admin@dmp.local", "name": "Aarav Mehta (Admin)", "role": "admin", "picture": "https://api.dicebear.com/7.x/initials/svg?seed=AM&backgroundColor=2563eb"},
+    {"user_id": "demo_hod", "email": "hod@dmp.local", "name": "Priya Sharma (HOD)", "role": "hod", "picture": "https://api.dicebear.com/7.x/initials/svg?seed=PS&backgroundColor=10b981"},
+    {"user_id": "demo_exec", "email": "executive@dmp.local", "name": "Rohan Verma (Executive)", "role": "executive", "picture": "https://api.dicebear.com/7.x/initials/svg?seed=RV&backgroundColor=f59e0b"},
+    {"user_id": "demo_emp", "email": "employee@dmp.local", "name": "Sneha Patel (Non-Exec)", "role": "non_executive", "picture": "https://api.dicebear.com/7.x/initials/svg?seed=SP&backgroundColor=ef4444"},
+]
+
+async def seed_demo_data():
+    # Seed demo users
+    for u in DEMO_USERS:
+        existing = await db.users.find_one({"user_id": u["user_id"]})
+        if not existing:
+            doc = {**u, "created_at": _now().isoformat()}
+            await db.users.insert_one(doc)
+            logger.info(f"Seeded user: {u['email']}")
+
+    # Seed jobs
+    if await db.jobs.count_documents({}) == 0:
+        seed_jobs = [
+            {"title": "Quarterly Audit Report", "assigned_to": "demo_exec", "assigned_by": "demo_hod", "status": "in_progress", "progress": 65, "priority": "high"},
+            {"title": "Inventory Reconciliation", "assigned_to": "demo_emp", "assigned_by": "demo_hod", "status": "pending", "progress": 0, "priority": "medium"},
+            {"title": "Vendor Documentation Review", "assigned_to": "demo_exec", "assigned_by": "demo_admin", "status": "in_progress", "progress": 30, "priority": "medium"},
+            {"title": "Annual Asset Verification", "assigned_to": "demo_emp", "assigned_by": "demo_hod", "status": "completed", "progress": 100, "priority": "low"},
+            {"title": "Compliance Filing Q3", "assigned_to": "demo_exec", "assigned_by": "demo_admin", "status": "in_progress", "progress": 80, "priority": "high"},
+            {"title": "Office Supplies Procurement", "assigned_to": "demo_emp", "assigned_by": "demo_hod", "status": "pending", "progress": 0, "priority": "low"},
+        ]
+        for j in seed_jobs:
+            job = Job(**j, description=f"Auto-seeded: {j['title']}")
+            doc = _serialize(job.model_dump())
+            await db.jobs.insert_one(doc)
+
+    # Seed assets
+    if await db.assets.count_documents({}) == 0:
+        seed_assets = [
+            {"name": "Printer Paper (A4)", "category": "Stationery", "total_quantity": 500, "consumed": 320, "unit": "reams"},
+            {"name": "Toner Cartridges", "category": "Stationery", "total_quantity": 50, "consumed": 38, "unit": "units"},
+            {"name": "Laptops", "category": "IT Hardware", "total_quantity": 25, "consumed": 22, "unit": "units"},
+            {"name": "Office Chairs", "category": "Furniture", "total_quantity": 40, "consumed": 35, "unit": "units"},
+            {"name": "Diesel (Generator)", "category": "Fuel", "total_quantity": 2000, "consumed": 1340, "unit": "litres"},
+            {"name": "Network Switches", "category": "IT Hardware", "total_quantity": 12, "consumed": 10, "unit": "units"},
+        ]
+        for a in seed_assets:
+            asset = Asset(**a)
+            await db.assets.insert_one(_serialize(asset.model_dump()))
+
+    # Seed notices
+    if await db.notices.count_documents({}) == 0:
+        seed_notices = [
+            {"title": "Annual Compliance Deadline", "message": "All departments must submit annual compliance documents by March 31st.", "priority": "high", "created_by": "demo_admin", "created_by_name": "Aarav Mehta (Admin)"},
+            {"title": "Office Closure - Holiday", "message": "Office will remain closed on the 26th in observance of Republic Day.", "priority": "medium", "created_by": "demo_hod", "created_by_name": "Priya Sharma (HOD)"},
+            {"title": "New Asset Tracking System", "message": "Please familiarize yourself with the new asset tracking module rolling out next week.", "priority": "low", "created_by": "demo_admin", "created_by_name": "Aarav Mehta (Admin)"},
+        ]
+        for n in seed_notices:
+            notice = Notice(**n)
+            await db.notices.insert_one(_serialize(notice.model_dump()))
+
+# ====================== AUTH ROUTES ======================
+@api_router.post("/auth/session")
+async def exchange_session(request: Request, response: Response):
+    """Exchange Emergent session_id for a persistent session_token."""
+    body = await request.json()
+    session_id = body.get("session_id")
+    if not session_id:
+        raise HTTPException(status_code=400, detail="session_id required")
+
+    async with httpx.AsyncClient(timeout=15.0) as ac:
+        r = await ac.get(
+            "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data",
+            headers={"X-Session-ID": session_id},
+        )
+    if r.status_code != 200:
+        raise HTTPException(status_code=401, detail="Invalid Emergent session")
+    data = r.json()
+
+    email = data["email"]
+    name = data.get("name") or email.split("@")[0]
+    picture = data.get("picture")
+    session_token = data["session_token"]
+
+    # Find or create user
+    existing = await db.users.find_one({"email": email}, {"_id": 0})
+    if existing:
+        user_id = existing["user_id"]
+        role = existing.get("role", "non_executive")
+        await db.users.update_one(
+            {"user_id": user_id},
+            {"$set": {"name": name, "picture": picture}}
+        )
+    else:
+        # First registered user = admin, others = non_executive by default
+        is_first = await db.users.count_documents({"user_id": {"$not": {"$regex": "^demo_"}}}) == 0
+        role = "admin" if is_first else "non_executive"
+        user_id = f"user_{uuid.uuid4().hex[:12]}"
+        await db.users.insert_one({
+            "user_id": user_id,
+            "email": email,
+            "name": name,
+            "picture": picture,
+            "role": role,
+            "created_at": _now().isoformat(),
+        })
+
+    # Save session
+    expires_at = _now() + timedelta(days=7)
+    await db.user_sessions.insert_one({
+        "user_id": user_id,
+        "session_token": session_token,
+        "expires_at": expires_at.isoformat(),
+        "created_at": _now().isoformat(),
+    })
+
+    response.set_cookie(
+        key="session_token",
+        value=session_token,
+        httponly=True,
+        secure=True,
+        samesite="none",
+        path="/",
+        max_age=7 * 24 * 60 * 60,
+    )
+    return {"user_id": user_id, "email": email, "name": name, "picture": picture, "role": role}
+
+
+@api_router.post("/auth/demo-login")
+async def demo_login(req: DemoLoginRequest, response: Response):
+    """Bypass Google login for demo accounts. Returns session_token in body + cookie."""
+    role_to_user = {
+        "admin": "demo_admin",
+        "hod": "demo_hod",
+        "executive": "demo_exec",
+        "non_executive": "demo_emp",
+    }
+    user_id = role_to_user.get(req.role)
+    if not user_id:
+        raise HTTPException(status_code=400, detail="Invalid role")
+
+    user_doc = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    if not user_doc:
+        raise HTTPException(status_code=404, detail="Demo user not seeded")
+
+    session_token = f"demo_{uuid.uuid4().hex}"
+    expires_at = _now() + timedelta(days=7)
+    await db.user_sessions.insert_one({
+        "user_id": user_id,
+        "session_token": session_token,
+        "expires_at": expires_at.isoformat(),
+        "created_at": _now().isoformat(),
+    })
+    response.set_cookie(
+        key="session_token",
+        value=session_token,
+        httponly=True,
+        secure=True,
+        samesite="none",
+        path="/",
+        max_age=7 * 24 * 60 * 60,
+    )
+    return {
+        "session_token": session_token,
+        "user_id": user_doc["user_id"],
+        "email": user_doc["email"],
+        "name": user_doc["name"],
+        "picture": user_doc.get("picture"),
+        "role": user_doc["role"],
+    }
+
+
+@api_router.get("/auth/me")
+async def auth_me(request: Request,
+                  session_token: Optional[str] = Cookie(default=None),
+                  authorization: Optional[str] = Header(default=None)):
+    user = await get_current_user(request, session_token, authorization)
+    return user.model_dump()
+
+
+@api_router.post("/auth/logout")
+async def auth_logout(response: Response,
+                      session_token: Optional[str] = Cookie(default=None),
+                      authorization: Optional[str] = Header(default=None)):
+    token = session_token
+    if not token and authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+    if token:
+        await db.user_sessions.delete_one({"session_token": token})
+    response.delete_cookie("session_token", path="/")
+    return {"ok": True}
+
+
+# ====================== USERS ======================
+@api_router.get("/users")
+async def list_users(request: Request,
+                     session_token: Optional[str] = Cookie(default=None),
+                     authorization: Optional[str] = Header(default=None)):
+    user = await get_current_user(request, session_token, authorization)
+    users = await db.users.find({}, {"_id": 0}).to_list(500)
+    return users
+
+
+@api_router.patch("/users/{user_id}")
+async def update_user(user_id: str, payload: UserUpdate, request: Request,
+                      session_token: Optional[str] = Cookie(default=None),
+                      authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    # Only admin can edit other users; user can edit themselves (except role)
+    is_self = me.user_id == user_id
+    if not is_self and me.role != "admin":
+        raise HTTPException(status_code=403, detail="Forbidden")
+    update = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    if "role" in update and me.role != "admin":
+        raise HTTPException(status_code=403, detail="Only admin can change role")
+    if not update:
+        return {"ok": True}
+    await db.users.update_one({"user_id": user_id}, {"$set": update})
+    return {"ok": True}
+
+
+# ====================== JOBS ======================
+@api_router.get("/jobs")
+async def list_jobs(request: Request,
+                    session_token: Optional[str] = Cookie(default=None),
+                    authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    # Admin & HOD see all; others see only their own
+    query = {} if me.role in ("admin", "hod") else {"assigned_to": me.user_id}
+    jobs = await db.jobs.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return jobs
+
+
+@api_router.post("/jobs")
+async def create_job(payload: JobCreate, request: Request,
+                     session_token: Optional[str] = Cookie(default=None),
+                     authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    if me.role not in ("admin", "hod"):
+        raise HTTPException(status_code=403, detail="Only Admin/HOD can assign jobs")
+    job = Job(**payload.model_dump(), assigned_by=me.user_id)
+    await db.jobs.insert_one(_serialize(job.model_dump()))
+    return job.model_dump()
+
+
+@api_router.patch("/jobs/{job_id}")
+async def update_job(job_id: str, payload: JobUpdate, request: Request,
+                     session_token: Optional[str] = Cookie(default=None),
+                     authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    job = await db.jobs.find_one({"job_id": job_id}, {"_id": 0})
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    is_assignee = job["assigned_to"] == me.user_id
+    if me.role not in ("admin", "hod") and not is_assignee:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    update = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    if "progress" in update:
+        p = max(0, min(100, int(update["progress"])))
+        update["progress"] = p
+        if p == 100:
+            update["status"] = "completed"
+        elif p > 0 and "status" not in update:
+            update["status"] = "in_progress"
+    await db.jobs.update_one({"job_id": job_id}, {"$set": update})
+    return {"ok": True}
+
+
+@api_router.delete("/jobs/{job_id}")
+async def delete_job(job_id: str, request: Request,
+                     session_token: Optional[str] = Cookie(default=None),
+                     authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    if me.role not in ("admin", "hod"):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    await db.jobs.delete_one({"job_id": job_id})
+    return {"ok": True}
+
+
+# ====================== ASSETS ======================
+@api_router.get("/assets")
+async def list_assets(request: Request,
+                      session_token: Optional[str] = Cookie(default=None),
+                      authorization: Optional[str] = Header(default=None)):
+    await get_current_user(request, session_token, authorization)
+    assets = await db.assets.find({}, {"_id": 0}).to_list(500)
+    return assets
+
+
+@api_router.post("/assets")
+async def create_asset(payload: AssetCreate, request: Request,
+                       session_token: Optional[str] = Cookie(default=None),
+                       authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    if me.role not in ("admin", "hod"):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    asset = Asset(**payload.model_dump())
+    await db.assets.insert_one(_serialize(asset.model_dump()))
+    return asset.model_dump()
+
+
+@api_router.delete("/assets/{asset_id}")
+async def delete_asset(asset_id: str, request: Request,
+                       session_token: Optional[str] = Cookie(default=None),
+                       authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    if me.role not in ("admin", "hod"):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    await db.assets.delete_one({"asset_id": asset_id})
+    return {"ok": True}
+
+
+# ====================== FILE DOCS (Circulars / Formats / Uploads) ======================
+@api_router.get("/docs")
+async def list_docs(kind: str, request: Request,
+                    session_token: Optional[str] = Cookie(default=None),
+                    authorization: Optional[str] = Header(default=None)):
+    await get_current_user(request, session_token, authorization)
+    docs = await db.file_docs.find({"kind": kind}, {"_id": 0, "file_base64": 0}).sort("created_at", -1).to_list(500)
+    return docs
+
+
+@api_router.get("/docs/{doc_id}/download")
+async def download_doc(doc_id: str, request: Request,
+                       session_token: Optional[str] = Cookie(default=None),
+                       authorization: Optional[str] = Header(default=None)):
+    await get_current_user(request, session_token, authorization)
+    doc = await db.file_docs.find_one({"doc_id": doc_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Not found")
+    return {"file_name": doc["file_name"], "file_type": doc["file_type"], "file_base64": doc["file_base64"]}
+
+
+@api_router.post("/docs")
+async def create_doc(payload: FileDocCreate, request: Request,
+                     session_token: Optional[str] = Cookie(default=None),
+                     authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    # Circulars/Formats: admin/hod only. Uploads: everyone.
+    if payload.kind in ("circular", "format") and me.role not in ("admin", "hod"):
+        raise HTTPException(status_code=403, detail="Only Admin/HOD can post here")
+    doc = FileDoc(**payload.model_dump(), uploaded_by=me.user_id, uploaded_by_name=me.name)
+    await db.file_docs.insert_one(_serialize(doc.model_dump()))
+    out = doc.model_dump()
+    out.pop("file_base64", None)
+    return out
+
+
+@api_router.delete("/docs/{doc_id}")
+async def delete_doc(doc_id: str, request: Request,
+                     session_token: Optional[str] = Cookie(default=None),
+                     authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    doc = await db.file_docs.find_one({"doc_id": doc_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Not found")
+    if me.role != "admin" and doc["uploaded_by"] != me.user_id:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    await db.file_docs.delete_one({"doc_id": doc_id})
+    return {"ok": True}
+
+
+# ====================== NOTICES ======================
+@api_router.get("/notices")
+async def list_notices(request: Request,
+                       session_token: Optional[str] = Cookie(default=None),
+                       authorization: Optional[str] = Header(default=None)):
+    await get_current_user(request, session_token, authorization)
+    notices = await db.notices.find({}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    return notices
+
+
+@api_router.post("/notices")
+async def create_notice(payload: NoticeCreate, request: Request,
+                        session_token: Optional[str] = Cookie(default=None),
+                        authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    if me.role not in ("admin", "hod"):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    notice = Notice(**payload.model_dump(), created_by=me.user_id, created_by_name=me.name)
+    await db.notices.insert_one(_serialize(notice.model_dump()))
+    return notice.model_dump()
+
+
+@api_router.delete("/notices/{notice_id}")
+async def delete_notice(notice_id: str, request: Request,
+                        session_token: Optional[str] = Cookie(default=None),
+                        authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    if me.role != "admin":
+        raise HTTPException(status_code=403, detail="Only admin can delete notices")
+    await db.notices.delete_one({"notice_id": notice_id})
+    return {"ok": True}
+
+
+# ====================== HIGHLIGHTS / KPIs ======================
+@api_router.get("/highlights")
+async def highlights(request: Request,
+                     session_token: Optional[str] = Cookie(default=None),
+                     authorization: Optional[str] = Header(default=None)):
+    me = await get_current_user(request, session_token, authorization)
+    job_query = {} if me.role in ("admin", "hod") else {"assigned_to": me.user_id}
+    total_jobs = await db.jobs.count_documents(job_query)
+    pending = await db.jobs.count_documents({**job_query, "status": "pending"})
+    in_progress = await db.jobs.count_documents({**job_query, "status": "in_progress"})
+    completed = await db.jobs.count_documents({**job_query, "status": "completed"})
+    employees = await db.users.count_documents({"role": {"$in": ["executive", "non_executive"]}})
+    notices_count = await db.notices.count_documents({})
+    return {
+        "total_jobs": total_jobs,
+        "pending": pending,
+        "in_progress": in_progress,
+        "completed": completed,
+        "employees": employees,
+        "notices": notices_count,
+        "completion_rate": int((completed / total_jobs) * 100) if total_jobs else 0,
+    }
+
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"service": "DMP API", "status": "ok"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
-
-# Include the router in the main app
+# ====================== APP ======================
 app.include_router(api_router)
 
 app.add_middleware(
@@ -77,12 +595,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+
+@app.on_event("startup")
+async def on_startup():
+    await seed_demo_data()
+    logger.info("DMP backend ready")
+
 
 @app.on_event("shutdown")
 async def shutdown_db_client():

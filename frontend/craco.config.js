@@ -61,6 +61,22 @@ let webpackConfig = {
 };
 
 webpackConfig.devServer = (devServerConfig) => {
+  // Webpack-dev-server v5 removed onAfterSetupMiddleware / onBeforeSetupMiddleware.
+  // CRA 5 still injects them — strip to avoid "Invalid options object" crash.
+  if (devServerConfig) {
+    delete devServerConfig.onAfterSetupMiddleware;
+    delete devServerConfig.onBeforeSetupMiddleware;
+    // v5 moved `https` into `server: { type, options }`
+    if (devServerConfig.https !== undefined) {
+      const httpsVal = devServerConfig.https;
+      delete devServerConfig.https;
+      if (httpsVal && !devServerConfig.server) {
+        devServerConfig.server = typeof httpsVal === "object"
+          ? { type: "https", options: httpsVal }
+          : { type: httpsVal ? "https" : "http" };
+      }
+    }
+  }
   // Add health check endpoints if enabled
   if (config.enableHealthCheck && setupHealthEndpoints && healthPluginInstance) {
     const originalSetupMiddlewares = devServerConfig.setupMiddlewares;
